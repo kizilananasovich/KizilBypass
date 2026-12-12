@@ -51,6 +51,98 @@ def list_strategies():
     return bats
 
 
+def service_install_root() -> Path | None:
+    """Корень установки Zapret по binPath службы zapret.
+
+    Служба ставится как "<root>/bin/winws2.exe" --chdir ... , поэтому
+    родитель bin и есть корень. Если службы нет, возвращаем None и
+    вызывающий берёт bundled копию KizilBypass.
+    """
+    try:
+        bp = service_binpath(SERVICE_NAME)
+    except Exception:
+        bp = None
+    if not bp:
+        return None
+    try:
+        exe = Path(str(bp).strip().strip('"'))
+        if exe.parent.name.lower() == "bin":
+            return exe.parent.parent
+        return exe.parent
+    except Exception:
+        return None
+
+
+def installed_roots() -> list:
+    """Все найденные корни Zapret: служба, bundled рабочая копия, assets.
+
+    Порядок важен для чтения конфигурации пользователя: сначала то,
+    что реально установлено и может крутиться как служба, потом
+    рабочая копия KizilBypass, потом bundled assets как источник
+    стратегий. Дубли по разрешённому пути убираются.
+    """
+    out = []
+    seen = set()
+    def _add(p):
+        if p is None:
+            return
+        try:
+            q = Path(p)
+            key = str(q.resolve()).lower()
+        except Exception:
+            q = Path(p)
+            key = str(q).lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(q)
+    _add(service_install_root())
+    try:
+        _add(zapret_root())
+    except Exception:
+        pass
+    try:
+        _add(paths.zapret_assets_dir())
+    except Exception:
+        pass
+    return out
+
+
+def read_user_exclusions_from(root) -> dict:
+    """Исключения из user списков одного корня Zapret.
+
+    Возвращает домены из list-exclude-user.txt и IP/подсети из
+    ipset-exclude-user.txt без управляемых маркеров KizilBypass:
+    эти строки уже живут в настройках приложения отдельно.
+    """
+    result = {"root": str(root), "domains": [], "ips": []}
+    if root is None:
+        return result
+    lists = Path(root) / "lists"
+    def _clean(path):
+        vals = []
+        try:
+            if not path.exists():
+                return vals
+            inside = False
+            for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = raw.strip()
+                if s.startswith("# --- KizilBypass exclusions"):
+                    inside = True
+                    continue
+                if s.startswith("# --- end KizilBypass exclusions"):
+                    inside = False
+                    continue
+                if inside or not s or s.startswith("#"):
+                    continue
+                vals.append(s)
+        except Exception:
+            pass
+        return vals
+    result["domains"] = _clean(lists / "list-exclude-user.txt")
+    result["ips"] = _clean(lists / "ipset-exclude-user.txt")
+    return result
+
+
 def ensure_user_lists() -> None:
     lists = zapret_root() / "lists"
     lists.mkdir(parents=True, exist_ok=True)

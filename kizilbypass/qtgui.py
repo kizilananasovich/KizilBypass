@@ -416,7 +416,16 @@ class ExclusionsDialog(QDialog):
         self.setModal(True)
         self.resize(820, 520)
         root = QVBoxLayout(self)
-        hint = QLabel("Исключённое не идёт в обход. URL исключаются из Zapret, а в TUN гео-выходе выходят напрямую. Процессы исключаются из WireSock туннеля и из TUN гео-выхода. Изменения Zapret применяются при следующем запуске обхода. WireSock применяет процессы после записи настроек службы и перезапуска служб.")
+        inst_box = _panel("Найденные установки Zapret и WireSock", self)
+        inst_layout = QVBoxLayout(inst_box)
+        self.installed_label = QLabel("Читаю установленные сервисы...")
+        self.installed_label.setWordWrap(True)
+        self.installed_label.setObjectName("muted")
+        inst_layout.addWidget(self.installed_label)
+        inst_layout.addWidget(_btn("Обновить из сервисов", lambda: self.refresh_installed()))
+        root.addWidget(inst_box)
+        self._installed_snapshot = {}
+        hint = QLabel("Исключённое не идёт в обход. URL исключаются из Zapret, а в TUN гео-выходе выходят напрямую. Процессы исключаются из WireSock туннеля и из TUN гео-выхода. Изменения Zapret применяются при следующем запуске обхода. WireSock применяет процессы после записи настроек службы и перезапуска служб. Кнопка обновления подмешивает уже существующие исключения из установленных Zapret и WireSock в эти списки.")
         hint.setWordWrap(True)
         hint.setObjectName("muted")
         root.addWidget(hint)
@@ -480,6 +489,31 @@ class ExclusionsDialog(QDialog):
     def _remove_app(self):
         for item in self.app_list.selectedItems():
             self.app_list.takeItem(self.app_list.row(item))
+
+    def refresh_installed(self):
+        try:
+            snap = exclusions.installed_services_snapshot()
+        except Exception as exc:
+            self.installed_label.setText("Не удалось прочитать установленные сервисы: %s" % str(exc)[:220])
+            return
+        self._installed_snapshot = snap
+        z = snap.get("zapret", {}) or {}
+        w = snap.get("wiresock", {}) or {}
+        zroots = ", ".join(z.get("roots") or []) or "не найден"
+        zstate = z.get("service_state") or "служба не установлена"
+        zstrat = z.get("registry_strategy") or "стратегия службы не задана"
+        wroots = ", ".join(w.get("install_roots") or []) or "не найден"
+        wcli = w.get("external_cli") or w.get("bundled_cli") or "CLI не найден"
+        self.installed_label.setText("Zapret: %s | корни: %s | в реестре: %s\nWireSock: %s | корни: %s | CLI: %s" % (zstate, zroots, zstrat, w.get("which") or "...", wroots, wcli))
+        settings = {"excl_urls": self.urls_value(), "excl_apps": self.apps_value()}
+        existing = exclusions.existing_exclusions(settings)
+        for item in existing.get("urls", []):
+            if not self.url_list.findItems(item, Qt.MatchExactly):
+                self.url_list.addItem(item)
+        for item in existing.get("apps", []):
+            exists = any(self.app_list.item(i).text().lower() == item.lower() for i in range(self.app_list.count()))
+            if not exists:
+                self.app_list.addItem(item)
 
     def urls_value(self) -> str:
         return exclusions.join_urls([self.url_list.item(i).text() for i in range(self.url_list.count())])
@@ -826,8 +860,9 @@ class KizilApp(QMainWindow):
             state = getattr(self, "simple_state", "off")
             if state == "on":
                 self.power_switch.set_on(True, animate=animate)
-                self.simple_label.setText("ВКЛ")
-                self.simple_power_btn.setText("ВЫКЛ")
+                self.simple_label.setText("🟢")
+                self.simple_power_btn.setText("🔴")
+                self.simple_power_btn.setToolTip("Выключить обход")
                 self.simple_power_btn.setEnabled(True)
             elif state == "busy":
                 self.power_switch.set_busy()
@@ -836,13 +871,15 @@ class KizilApp(QMainWindow):
                 self.simple_power_btn.setEnabled(False)
             elif state == "error":
                 self.power_switch.set_error()
-                self.simple_label.setText("ОШИБКА")
-                self.simple_power_btn.setText("ВКЛ")
+                self.simple_label.setText("🔴")
+                self.simple_power_btn.setText("🟢")
+                self.simple_power_btn.setToolTip("Включить обход")
                 self.simple_power_btn.setEnabled(True)
             else:
                 self.power_switch.set_on(False, animate=animate)
-                self.simple_label.setText("ВЫКЛ")
-                self.simple_power_btn.setText("ВКЛ")
+                self.simple_label.setText("🔴")
+                self.simple_power_btn.setText("🟢")
+                self.simple_power_btn.setToolTip("Включить обход")
                 self.simple_power_btn.setEnabled(True)
             self._simple_probe_refresh()
         except Exception:
@@ -1116,7 +1153,7 @@ class KizilApp(QMainWindow):
         col = QVBoxLayout(parent)
         col.setContentsMargins(18, 14, 18, 14)
         col.setSpacing(6)
-        self.simple_label = QLabel("ВЫКЛ")
+        self.simple_label = QLabel("🔴")
         f = QFont("Segoe UI", 20)
         f.setBold(True)
         self.simple_label.setFont(f)

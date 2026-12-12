@@ -27,7 +27,7 @@ import re
 import socket
 from urllib.parse import urlparse
 
-from . import zapret_mgr
+from . import paths, wiresock, zapret_mgr
 
 _URL_SPLIT = re.compile(r"[\s,;]+")
 _APP_SPLIT = re.compile(r"[\r\n;]+")
@@ -273,6 +273,127 @@ def merge_apps(existing_value: str, app_items: list) -> str:
                 seen.add(item.lower())
                 merged.append(item)
     return ",".join(merged)
+
+
+def installed_services_snapshot() -> dict:
+    """Снимок уже установленных Zapret и WireSock на этой машине.
+
+    Только чтение. Папки берутся по binPath служб Windows, =========================================================================
+    стратегии Zapret - из найденных корней, настройки WireSock -
+    из его сервисных конфигов активного источника. Ошибки чтения
+    одной части не валят весь снимок: поля остаются пустыми.
+    """
+    snap = {"zapret": {}, "wiresock": {}}
+    try:
+        roots = zapret_mgr.installed_roots()
+    except Exception:
+        roots = []
+    z = snap["zapret"]
+    z["roots"] = [str(p) for p in roots]
+    z["service_root"] = str(zapret_mgr.service_install_root()) if _safe(lambda: zapret_mgr.service_install_root()) else ""
+    z["service_state"] = _safe(lambda: __import__("kizilbypass.util", fromlist=["service_state"]).service_state(zapret_mgr.SERVICE_NAME)) or ""
+    z["registry_strategy"] = _safe(lambda: zapret_mgr.current_strategy_from_registry()) or ""
+    z["strategies"] = []
+    seen_strat = set()
+    for root in roots:
+        try:
+            for name in sorted([p.name for p in root.glob("general*.bat") if not p.name.lower().startswith("service")]):
+                if name not in seen_strat:
+                    seen_strat.add(name)
+                    z["strategies"].append(name)
+        except Exception:
+            pass
+    z["user_exclusions"] = []
+    for root in roots:
+        try:
+            item = zapret_mgr.read_user_exclusions_from(root)
+        except Exception:
+            item = {"root": str(root), "domains": [], "ips": []}
+        if item.get("domains") or item.get("ips"):
+            z["user_exclusions"].append(item)
+    try:
+        vf = zapret_mgr.zapret_root() / ".service" / "version.txt"
+        z["version"] = vf.read_text(encoding="utf-8", errors="ignore").strip() if vf.exists() else ""
+    except Exception:
+        z["version"] = ""
+    try:
+        healthy, which, states = wiresock.services_healthy()
+    except Exception:
+        healthy, which, states = False, "", {}
+    w = snap["wiresock"]
+    w["healthy"] = bool(healthy)
+    w["which"] = which or ""
+    w["states"] = states or {}
+    try:
+        w["install_roots"] = [str(p) for p in wiresock.external_install_roots()]
+    except Exception:
+        w["install_roots"] = []
+    try:
+        cli = wiresock.external_cli_path()
+        w["external_cli"] = str(cli) if cli else ""
+    except Exception:
+        w["external_cli"] = ""
+    try:
+        w["bundled_cli"] = str(paths.wiresock_cli())
+    except Exception:
+        w["bundled_cli"] = ""
+    try:
+        w["config_paths"] = [str(p) for p in wiresock._svc_config_paths()]
+    except Exception:
+        w["config_paths"] = []
+    try:
+        vals = wiresock.read_service_settings() or {}
+    except Exception:
+        vals = {}
+    w["settings"] = {k: vals.get(k, "") for k in ("AllowedApps", "DisallowedApps", "AllowedIPs", "DisallowedIPs", "EnableSplitTunnelingGlobally", "OverrideSplitTunnelingSettings", "VirtualAdapterMode")}
+    w["disallowed_apps"] = split_apps((vals.get("DisallowedApps") or "").replace(",", "\n"))
+    w["allowed_apps"] = split_apps((vals.get("AllowedApps") or "").replace(",", "\n"))
+    w["disallowed_ips"] = (vals.get("DisallowedIPs") or "").strip()
+    return snap
+
+
+def _safe(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
+def existing_exclusions(settings=None) -> dict:
+    """Что уже исключено в установленных Zapret и WireSock, плюс текущие настройки приложения."""
+    snap = installed_services_snapshot()
+    urls = []
+    seen = set()
+    def _add_url(v):
+        item = normalize_url(v)
+        if item and item not in seen:
+            seen.add(item)
+            urls.append(item)
+    s = settings or {}
+    for item in split_urls(s.get("excl_urls") or ""):
+        _add_url(item)
+    skip_urls = {"203.0.113.113/32", "domain.example.abc", "engage.cloudflareclient.com", "162.159.192.1/32", "162.159.192.5/32"}
+    for item in snap.get("zapret", {}).get("user_exclusions", []):
+        for v in (item.get("domains") or []) + (item.get("ips") or []):
+            # системные заглушки и endpoint WireSock не являются исключением пользователя
+            if v in skip_urls:
+                continue
+            _add_url(v)
+    dis_ips = snap.get("wiresock", {}).get("disallowed_ips") or ""
+    for v in _URL_SPLIT.split(dis_ips):
+        _add_url(v)
+    apps = []
+    seen_apps = set()
+    def _add_app(v):
+        item = normalize_app(v)
+        if item and item.lower() not in seen_apps:
+            seen_apps.add(item.lower())
+            apps.append(item)
+    for item in split_apps(s.get("excl_apps") or ""):
+        _add_app(item)
+    for item in snap.get("wiresock", {}).get("disallowed_apps", []):
+        _add_app(item)
+    return {"urls": urls, "apps": apps, "snapshot": snap}
 
 
 def singbox_rules(settings) -> list:
