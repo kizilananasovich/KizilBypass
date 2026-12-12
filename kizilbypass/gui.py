@@ -12,7 +12,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import __app_name__, __version__, diag, goodcheck, paths, settings as settings_mod
-from . import appupdate, bootstrap, combined, warp, wiresock, zapret_mgr
+from . import appupdate, bootstrap, combined, singleinstance, warp, wiresock, zapret_mgr
 from .util import is_admin, open_path, physical_default_ipv4, process_running, relaunch_admin
 
 
@@ -40,6 +40,18 @@ class App:
         self.root.after(150, self._poll)
         self.root.after(600, self._startup_tasks)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._single_server = None
+        try:
+            def _show_from_server():
+                try:
+                    self.q.put(("show_main", None))
+                except Exception:
+                    pass
+            srv = singleinstance.TcpShowServer(_show_from_server)
+            if srv.start():
+                self._single_server = srv
+        except Exception:
+            self._single_server = None
 
     # ---------- helpers ----------
     def _log(self, msg):
@@ -68,6 +80,13 @@ class App:
                     try:
                         self._simple_set_status("Проверяю способы: %s (%s/%s)" % (item[3], item[1] + 1, item[2]))
                         self._simple_progress_set(item[1], item[2], item[3])
+                    except Exception:
+                        pass
+                elif kind == "show_main":
+                    try:
+                        self.root.deiconify()
+                        self.root.lift()
+                        self.root.focus_force()
                     except Exception:
                         pass
                 elif kind == "result":
@@ -749,6 +768,11 @@ class App:
         try:
             if self.proc.is_running():
                 self.proc.stop()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_single_server", None) is not None:
+                self._single_server.stop()
         except Exception:
             pass
         self.root.destroy()
@@ -2850,8 +2874,14 @@ class App:
 
 
 def main():
+    try:
+        _probe = singleinstance.TcpShowServer(lambda: None)
+        if singleinstance.notify_existing_tcp(_probe.port, timeout=1.2):
+            return
+    except Exception:
+        pass
     root = tk.Tk()
-    app = App(root)  # noqa: F841
+    app = App(root) # noqa: F841
     root.mainloop()
 
 

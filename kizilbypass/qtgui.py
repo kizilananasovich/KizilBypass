@@ -33,6 +33,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal, Slot, Property
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
@@ -4225,6 +4226,35 @@ class KizilApp(QMainWindow):
                 pass
 
 
+def _single_instance_name():
+    try:
+        from .singleinstance import _server_name
+        return _server_name()
+    except Exception:
+        return "KizilBypass-SingleInstance"
+
+
+def _notify_existing_instance(name):
+    try:
+        sock = QLocalSocket()
+        sock.connectToServer(name)
+        if not sock.waitForConnected(2500):
+            return False
+        try:
+            sock.write(b"SHOW")
+            sock.flush()
+            sock.waitForBytesWritten(1000)
+        except Exception:
+            pass
+        try:
+            sock.disconnectFromServer()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(__app_name__)
@@ -4232,6 +4262,44 @@ def main():
         app.setQuitOnLastWindowClosed(False)
     except Exception:
         pass
+    _si_name = _single_instance_name()
+    if _notify_existing_instance(_si_name):
+        return 0
     w = KizilApp()
+    # Qt local server: второй запуск попросит показать это окно.
+    try:
+        _old = QLocalServer()
+        try:
+            _old.removeServer(_si_name)
+        except Exception:
+            pass
+        _server = QLocalServer(w)
+        _server.listen(_si_name)
+        def _on_new_connection():
+            try:
+                _conn = _server.nextPendingConnection()
+            except Exception:
+                return
+            try:
+                if _conn is not None:
+                    try:
+                        _conn.waitForReadyRead(500)
+                        _conn.readAll()
+                    except Exception:
+                        pass
+                    try:
+                        _conn.disconnectFromServer()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                w._show_main_window()
+            except Exception:
+                pass
+        _server.newConnection.connect(_on_new_connection)
+        w._single_instance_server = _server
+    except Exception:
+        pass
     w.show()
     return app.exec()
