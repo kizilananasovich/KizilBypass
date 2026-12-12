@@ -217,8 +217,12 @@ def services_healthy():
     """(healthy, which, states) — можно ли работать с WireSock прямо сейчас.
 
     healthy=True только если встроенные ИЛИ внешние службы обе RUNNING.
-    which in ("embedded","external","broken","none").
-    broken = часть служб есть, но пары RUNNING нет (лечится bootstrap).
+    which in ("embedded", "external", "broken", "partial", "none").
+    broken = обе службы установлены, но пара не RUNNING (лечится bootstrap
+    остановкой и повторным стартом).
+    partial = установлена ровно одна служба. Такой внешней пары нет:
+    bootstrap не должен пробовать старт отсутствующей службы, ему надо
+    ставить встроенную пару целиком.
     """
     internal, istates = embedded_status()
     if internal:
@@ -227,8 +231,13 @@ def services_healthy():
     if ext_running:
         return True, "external", estates
     states = {n: service_state(n) for n in ALL_SERVICES}
-    if any(v is not None for v in states.values()):
+    installed = [n for n, v in states.items() if v is not None]
+    if len(installed) == 1:
+        return False, "partial", states
+    if len(installed) == len(ALL_SERVICES):
         return False, "broken", states
+    if installed:
+        return False, "partial", states
     return False, "none", states
 
 
@@ -697,6 +706,9 @@ def guard(log=lambda m: None):
         log("ВНИМАНИЕ: службы WireSock в полурабочем состоянии (%s) — "
             "CLI получит «Соединение с сервисом было потеряно». "
             "Bootstrap остановит/чинит их перед работой." % states)
+    elif which == "partial":
+        log("ВНИМАНИЕ: установлена только часть служб WireSock (%s). "
+            "Bootstrap поставит встроенную пару, отсутствующую внешнюю службу стартовать нельзя." % states)
     else:
         log("ВНИМАНИЕ: службы WireSock не активны (%s). "
             "Нажмите «Установить службы WireSock» или «Использовать внешние службы»." % states)

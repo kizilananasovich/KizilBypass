@@ -128,6 +128,14 @@ def ensure_wiresock_services(log=lambda m: None):
         pass
     # Полурабочие/чужие службы: не работаем поверх них — останавливаем и чиним.
     healthy, which, states = wiresock.services_healthy()
+    if which == "partial":
+        log("Bootstrap: установлена только часть служб WireSock (%s). Внешней пары для починки нет, ставлю встроенную пару целиком…" % states)
+        if not is_admin():
+            raise wiresock.WireSockError(
+                "Установлена только часть служб WireSock (%s), второй службы нет. "
+                "Запустите KizilBypass от администратора — встроенные службы "
+                "установятся автоматически при нажатии ВКЛ/«Проверить способы»." % states)
+        return wiresock.ensure_embedded(log=log)
     if which == "broken":
         log("Bootstrap: обнаружены полурабочие службы WireSock (%s) — останавливаю и чиню…" % states)
         if not is_admin():
