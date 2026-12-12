@@ -97,7 +97,11 @@ class PowerSwitch(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(230, 196)
+        # Только minimum, не fixed: родительский layout может дать виджету
+        # больше или меньше места. Рисование масштабируется под реальную
+        # геометрию, поэтому ананас не обрежется ни при каком размере окна.
+        self.setMinimumSize(230, 196)
+        self.setFixedWidth(230)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self._on = False
@@ -182,6 +186,16 @@ class PowerSwitch(QWidget):
         p = QPainter(self)
         p.setRenderHint(p.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
+        # Масштаб под реальную геометрию: рисуем в координатах 230x196
+        # с запасом 6 px, чтобы при любом размере виджета рисунок
+        # целиком помещался внутрь и не касался краёв.
+        base_w, base_h = 230.0, 196.0
+        scale = min(W / base_w, H / base_h)
+        if scale <= 0:
+            scale = 1.0
+        p.translate((W - base_w * scale) / 2.0, (H - base_h * scale) / 2.0)
+        p.scale(scale, scale)
+        W, H = base_w, base_h
         cx = W / 2.0
         soil_y = H - 26.0
         g = max(0.0, min(1.0, float(self._anim_value)))
@@ -748,7 +762,7 @@ class KizilApp(QMainWindow):
                 settings_mod.save(self.s)
         except Exception:
             pass
-        self.resize(1020, 760) if self._initial_manual else self.resize(860, 620)
+        self.resize(1020, 760) if self._initial_manual else self.resize(900, 700)
         self.setMinimumSize(860, 620)
         self.setStyleSheet(METALLIC_QSS)
         try:
@@ -852,7 +866,7 @@ class KizilApp(QMainWindow):
         settings_mod.save(self.s)
         self.manual_frame.setVisible(False)
         self.simple_frame.setVisible(True)
-        self.resize(860, 620)
+        self.resize(900, 700)
         self._refresh_modebar()
         self._simple_paint()
 
@@ -1071,6 +1085,11 @@ class KizilApp(QMainWindow):
                 pass
             ev.ignore()
             self.hide()
+            try:
+                state_text, path_text = self._tray_status_texts()
+                self.tray_icon.showMessage("KizilBypass свёрнут в трей", state_text + ("\n" + path_text if path_text else "") + "\nДвойной клик по иконке — открыть окно, правая кнопка — меню.", self.tray_icon.icon(), 4000)
+            except Exception:
+                pass
             return
         try:
             if self.gc_runner is not None:
@@ -1864,6 +1883,20 @@ class KizilApp(QMainWindow):
         def task(log):
             return self._gather_status(ui["strategy"], ui["ws_profile"])
         self._run_bg("combined_status", task)
+
+    def _update_tray_icon(self):
+        try:
+            if getattr(self, "tray_icon", None) is None:
+                return
+            connected = bool(getattr(self, "_header_ws_connected", False) or getattr(self, "simple_state", "off") == "on" or getattr(self, "_header_z_running", False))
+            icon_name = "pineapple.png" if connected else "pineapple_off.png"
+            png = paths.assets_dir() / icon_name
+            if not png.exists() and icon_name != "pineapple.png":
+                png = paths.assets_dir() / "pineapple.png"
+            if png.exists():
+                self.tray_icon.setIcon(QIcon(str(png)))
+        except Exception:
+            pass
 
     def _header_tick(self):
         try:
@@ -3804,6 +3837,7 @@ class KizilApp(QMainWindow):
                     self._header_z_running = bool(val.get("z_manual") or val.get("z_proc") or (val.get("z_installed") and val.get("z_state") == "RUNNING"))
                     self._simple_sync_passive()
                     self._simple_probe_refresh()
+                    self._update_tray_icon()
             except Exception:
                 pass
 
