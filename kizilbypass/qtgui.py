@@ -1,0 +1,2980 @@
+# -*- coding: utf-8 -*-
+"""KizilBypass GUI на PySide6 (Qt) — metallic-sleek.
+
+Дизайн-направление (frontend-design): тёмный brushed-металл, один
+холодный циановый акцент, тонкие кромки вместо «карточек», плоские
+поверхности с едва заметными градиентами кромок. Никаких неоновых
+градиентов текста, tracked-out eyebrow-лейблов и одинаковых теней
+под каждой карточкой: иерархия — типографикой, отступами и одним
+акцентным элементом (тумблером).
+
+Палитра (металл):
+  фон окна        #0B0E13 (глубокий графит)
+  поверхность    #12161D -> #171C26 (brush вертикально)
+  поле ввода     #0E1219, кромка #2A3342, фокус #3E6D99
+  кнопка         #1B222E, hover #232D3C, кромка #35414F
+  акцент         #22D3EE (циан: прогресс, включённое состояние)
+  текст          #E8EEF4, вторичный #9AA7B8, приглушённый #66738A
+Тип: Segoe UI (как в Tk-версии); заголовок простого режима крупно,
+остальное — 9pt с чёткой иерархией размеров, без tracked caps.
+
+Архитектура зеркалит Tkinter-версию (gui.py) по поведению:
+фоновые задачи через QThreadPool + Worker-сигналы, снимок UI на
+главном потоке, header_tick 5 с, вотчдог busy 90 с. Откат на
+Tkinter: KIZILBYPASS_GUI=tk.
+"""
+
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot, Property
+from PySide6.QtGui import QColor, QFont, QPen
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
+    QVBoxLayout, QWidget,
+)
+
+from . import __app_name__, __version__, bootstrap, combined, diag, goodcheck, paths, warp, wiresock, zapret_mgr
+from . import settings as settings_mod
+from .util import is_admin, open_path, physical_default_ipv4, process_running, relaunch_admin
+
+METALLIC_QSS = """
+QMainWindow, QWidget { background: #0B0E13; color: #E8EEF4; font-family: "Segoe UI"; font-size: 9pt; }
+QWidget#metalPanel { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #171C26, stop:0.5 #12161D, stop:1 #141922); border: 1px solid #2A3342; border-radius: 10px; }
+QGroupBox { background: transparent; border: 1px solid #232B38; border-radius: 8px; margin-top: 10px; padding-top: 10px; color: #9AA7B8; font-weight: 600; }
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #9AA7B8; }
+QLabel { color: #C7D2DE; background: transparent; }
+QLabel#headerStatus { color: #E8EEF4; font-size: 11pt; font-weight: 700; }
+QLabel#adminLabel { color: #E8B54D; font-weight: 600; }
+QLabel#muted { color: #66738A; }
+QLabel#sectionHint { color: #66738A; }
+QPushButton { background: #1B222E; color: #DCE6F0; border: 1px solid #35414F; border-radius: 6px; padding: 6px 12px; font-weight: 600; }
+QPushButton:hover { background: #232D3C; border-color: #46566B; }
+QPushButton:pressed { background: #141A23; }
+QPushButton:disabled { background: #12161D; color: #4A5566; border-color: #232B38; }
+QPushButton:focus { outline: none; border-color: #3E6D99; }
+QLineEdit, QComboBox, QSpinBox { background: #0E1219; color: #E8EEF4; border: 1px solid #2A3342; border-radius: 6px; padding: 5px 8px; selection-background-color: #155E75; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: #3E6D99; }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::down-arrow { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid #9AA7B8; margin-right: 8px; }
+QComboBox QAbstractItemView { background: #12161D; color: #E8EEF4; border: 1px solid #35414F; selection-background-color: #155E75; }
+QCheckBox { color: #C7D2DE; spacing: 6px; }
+QCheckBox::indicator { width: 15px; height: 15px; border-radius: 4px; border: 1px solid #46566B; background: #0E1219; }
+QCheckBox::indicator:checked { background: #22D3EE; border-color: #22D3EE; }
+QTabWidget::pane { border: 1px solid #232B38; border-radius: 8px; background: #0E1219; }
+QTabBar::tab { background: #141922; color: #9AA7B8; border: 1px solid #232B38; border-bottom: none; border-top-left-radius: 8px; border-top-right-radius: 8px; padding: 7px 14px; font-weight: 600; }
+QTabBar::tab:selected { background: #155E75; color: #FFFFFF; }
+QTabBar::tab:hover:!selected { background: #1B222E; color: #DCE6F0; }
+QPlainTextEdit { background: #0A0E14; color: #C9DCEC; border: 1px solid #232B38; border-radius: 8px; font-family: Consolas; font-size: 9pt; selection-background-color: #155E75; }
+QProgressBar { background: #0E1219; border: 1px solid #2A3342; border-radius: 5px; height: 10px; text-align: center; }
+QProgressBar::chunk { background: #22D3EE; border-radius: 4px; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #2A3342; border-radius: 5px; min-height: 24px; }
+QScrollBar::handle:vertical:hover { background: #3E6D99; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QMessageBox { background: #12161D; }
+"""
+
+
+class PowerSwitch(QWidget):
+    """Кликaбельный росток: ВЫКЛ — семечко в почве, ВКЛ — выросший ананас.
+
+    Рост анимируется параметром growth 0..1 (property animValue):
+    g<0.35 — росток со стеблем и двумя листиками; дальше из стебля
+    набухает плод с ромбовидной кожурой и зелёной короной сверху.
+    busy — полу-росток (g~0.55), error — завяший росток.
+    Палитра — как у pineapple-иконки: золото плода, зелень кроны.
+    """
+
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(230, 196)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._on = False
+        self._error = False
+        self._anim_value = 0.0
+        from PySide6.QtCore import QPropertyAnimation, QEasingCurve
+        self._anim = QPropertyAnimation(self, b"animValue", self)
+        self._anim.setDuration(900)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def _get_anim(self):
+        return self._anim_value
+
+    def _set_anim(self, v):
+        self._anim_value = float(v)
+        self.update()
+
+    animValue = Property(float, _get_anim, _set_anim)
+
+    def is_on(self):
+        return self._on
+
+    def _animate_to(self, target):
+        self._anim.stop()
+        self._anim.setStartValue(self._anim_value)
+        self._anim.setEndValue(float(target))
+        self._anim.start()
+
+    def set_on(self, on, animate=True):
+        self._on = bool(on)
+        self._error = False
+        if animate:
+            self._animate_to(1.0 if on else 0.0)
+        else:
+            self._anim.stop()
+            self._anim_value = 1.0 if on else 0.0
+            self.update()
+
+    def set_busy(self):
+        self._error = False
+        # Полувыросший росток: подключается прямо на глазах.
+        self._animate_to(0.55)
+
+    def set_error(self):
+        self._on = False
+        self._error = True
+        self._anim.stop()
+        self._anim_value = 0.22
+        self.update()
+
+    def mousePressEvent(self, ev):
+        if self.isEnabled():
+            self.toggled.emit(not self._on)
+        super().mousePressEvent(ev)
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and self.isEnabled():
+            self.toggled.emit(not self._on)
+            return
+        super().keyPressEvent(ev)
+
+    # --- drawing helpers ---
+    @staticmethod
+    def _leaf(p, cx, cy, length, width, angle_deg, color):
+        from PySide6.QtGui import QPainterPath
+        leaf = QPainterPath()
+        leaf.moveTo(0, 0)
+        leaf.quadTo(width * 0.55, -length * 0.35, 0, -length)
+        leaf.quadTo(-width * 0.55, -length * 0.35, 0, 0)
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(angle_deg)
+        p.setPen(QColor("#2F7A1E"))
+        p.setBrush(QColor(color))
+        p.drawPath(leaf)
+        p.setPen(QColor(255, 255, 255, 70))
+        p.drawLine(0, -2, 0, -length * 0.85)
+        p.restore()
+
+    def paintEvent(self, ev):
+        from PySide6.QtGui import QPainter, QPainterPath
+        p = QPainter(self)
+        p.setRenderHint(p.RenderHint.Antialiasing)
+        W, H = self.width(), self.height()
+        cx = W / 2.0
+        soil_y = H - 26.0
+        g = max(0.0, min(1.0, float(self._anim_value)))
+        err = bool(getattr(self, "_error", False))
+        stem_col = "#8A7A52" if err else "#5DBB1F"
+        leaf_col = "#7A8A4D" if err else "#7ED321"
+        leaf_col2 = "#6B7F43" if err else "#5DBB1F"
+        body_top_col = "#CBB27A" if err else "#F7C873"
+        body_bot_col = "#A08B5E" if err else "#E8A44A"
+        dia_col = "#8F7B4E" if err else "#D98E32"
+
+        def smooth(u):
+            u = max(0.0, min(1.0, u))
+            return u * u * (3.0 - 2.0 * u)
+
+        # Почва: тёмный холмик, на котором всё растёт.
+        p.setPen(QColor("#241A10"))
+        p.setBrush(QColor("#3A2A18"))
+        p.drawEllipse(int(cx - 62), int(soil_y - 8), 124, 22)
+        p.setBrush(QColor("#55432E"))
+        p.drawEllipse(int(cx - 44), int(soil_y - 10), 88, 14)
+        p.setPen(QColor("#6B5638"))
+        for dx, dy in ((-38, 2), (-12, 5), (18, 3), (40, 6)):
+            p.drawPoint(int(cx + dx), int(soil_y + dy))
+
+        if g <= 0.02 and not err:
+            # ВЫКЛ: одно семечко в почве.
+            p.setPen(QColor("#2A1D0F"))
+            p.setBrush(QColor("#8A6844"))
+            p.drawEllipse(int(cx - 6), int(soil_y - 10), 12, 9)
+            p.setPen(QColor(255, 255, 255, 60))
+            p.drawPoint(int(cx - 2), int(soil_y - 6))
+            p.end()
+            return
+
+        fruit = smooth((g - 0.32) / 0.68)          # набухание плода 0..1
+        sprout = smooth(g / 0.45)                  # росток 0..1
+        wilt = 38.0 if err else 0.0                # error: листья понуро вниз
+
+        # Стебель: от почвы к будущему плоду / кроне.
+        stem_top = soil_y - 6 - (18 + 118 * g) * (1.0 - 0.45 * fruit)
+        p.setPen(QColor(stem_col))
+        _pen = QPen(QColor(stem_col)); _pen.setWidth(5); p.setPen(_pen)
+        p.drawLine(int(cx), int(soil_y - 4), int(cx), int(stem_top + 26 * fruit))
+        _pen = QPen(QColor(stem_col)); _pen.setWidth(1); p.setPen(_pen)
+
+        # Первые листики ростка (исчезают, когда плод созрел).
+        if fruit < 0.85:
+            ls = sprout * (1.0 - smooth((fruit - 0.45) / 0.4) * 0.7)
+            tip_y = soil_y - 6 - 18 - 62 * sprout
+            if ls > 0.03:
+                self._leaf(p, cx, tip_y + 14, 30 * ls, 13 * ls, -52 - wilt, leaf_col)
+                self._leaf(p, cx, tip_y + 14, 30 * ls, 13 * ls, 52 + wilt, leaf_col2)
+                self._leaf(p, cx, tip_y + 10, 24 * ls, 11 * ls, 0 - wilt * 0.3, leaf_col)
+
+        if fruit > 0.02:
+            # Плод ананаса: золотое тело, ромбовидная кожура, корона.
+            bw = 26 + 74 * fruit
+            bh = 24 + 104 * fruit
+            bx, by = cx - bw / 2.0, soil_y - 4 - bh
+            from PySide6.QtGui import QLinearGradient
+            grad = QLinearGradient(bx, by, bx, by + bh)
+            grad.setColorAt(0, body_top_col)
+            grad.setColorAt(1, body_bot_col)
+            body = QPainterPath()
+            body.addEllipse(int(bx), int(by), int(bw), int(bh))
+            p.setPen(QColor("#9A6A24" if not err else "#6E5F43"))
+            p.setBrush(grad)
+            p.drawPath(body)
+            # Ромбы кожуры: клип по телу плода.
+            p.save()
+            p.setClipPath(body)
+            p.setPen(QColor(dia_col))
+            step_x, step_y = bw / 4.2, bh / 5.2
+            off = (int(g * 6) % 2) * step_x * 0.5
+            y = by + step_y * 0.4
+            row = 0
+            while y < by + bh:
+                x = bx - step_x + off * (row % 2)
+                while x < bx + bw:
+                    s = step_x * 0.34
+                    dia = QPainterPath()
+                    dia.moveTo(x, y - s)
+                    dia.lineTo(x + s, y)
+                    dia.lineTo(x, y + s)
+                    dia.lineTo(x - s, y)
+                    dia.closeSubpath()
+                    p.setBrush(QColor(dia_col))
+                    p.setPen(Qt.NoPen)
+                    p.drawPath(dia)
+                    x += step_x
+                y += step_y
+                row += 1
+            p.restore()
+            p.setPen(QColor("#9A6A24" if not err else "#6E5F43"))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(body)
+            # Корона: три-четыре зелёных пера из макушки.
+            if fruit > 0.30:
+                cs = smooth((fruit - 0.30) / 0.70)
+                ty = by + 6
+                self._leaf(p, cx, ty, 42 * cs, 15 * cs, -34 - wilt, leaf_col)
+                self._leaf(p, cx, ty, 48 * cs, 16 * cs, -10 - wilt * 0.4, leaf_col2)
+                self._leaf(p, cx, ty, 48 * cs, 16 * cs, 14 + wilt * 0.4, leaf_col)
+                self._leaf(p, cx, ty, 40 * cs, 14 * cs, 36 + wilt, leaf_col2)
+        p.end()
+
+
+
+class WorkerSignals(QObject):
+    log = Signal(str)
+    progress = Signal(int, int, str)
+    diag = Signal(str)
+    finished = Signal(str, object)
+    failed = Signal(str, str)
+
+
+class TaskWorker(QRunnable):
+    def __init__(self, name, fn, signals):
+        super().__init__()
+        self.name = name
+        self.fn = fn
+        self.signals = signals
+
+    def _log(self, msg):
+        # Окно могло закрыться, пока задача работает: emit в мёртвый
+        # QObject бросает RuntimeError — гасим, задача обязана дойти до конца.
+        try:
+            self.signals.log.emit(str(msg))
+        except Exception:
+            pass
+
+    def run(self):
+        try:
+            val = self.fn(self._log)
+            try:
+                self.signals.finished.emit(self.name, val)
+            except Exception:
+                pass
+        except Exception:
+            try:
+                self.signals.failed.emit(self.name, traceback.format_exc())
+            except Exception:
+                pass
+
+
+def _panel(title, parent=None):
+    from PySide6.QtWidgets import QGroupBox
+    g = QGroupBox(title, parent)
+    g.setObjectName("metalPanel")
+    return g
+
+
+def _scroll_page(title, tabs):
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(10, 10, 10, 10)
+    lay.setSpacing(8)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.NoFrame)
+    inner = QWidget()
+    ilay = QVBoxLayout(inner)
+    ilay.setContentsMargins(2, 2, 2, 2)
+    ilay.setSpacing(8)
+    scroll.setWidget(inner)
+    lay.addWidget(scroll)
+    tabs.addTab(w, title)
+    return inner, ilay
+
+
+def _row(widgets):
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.setSpacing(6)
+    for x in widgets:
+        h.addWidget(x)
+    h.addStretch(1)
+    return w
+
+
+def _btn(text, fn=None):
+    b = QPushButton(text)
+    if fn is not None:
+        b.clicked.connect(fn)
+    return b
+
+
+def _combo(items, current=None, editable=False):
+    c = QComboBox()
+    c.setEditable(editable)
+    c.addItems([str(x) for x in items])
+    if current is not None:
+        idx = c.findText(str(current))
+        if idx >= 0:
+            c.setCurrentIndex(idx)
+        elif editable:
+            c.setCurrentText(str(current))
+        elif c.count():
+            c.setCurrentIndex(0)
+    return c
+
+
+def _line(text="", width=None, password=False):
+    e = QLineEdit(str(text))
+    if password:
+        e.setEchoMode(QLineEdit.Password)
+    if width:
+        e.setFixedWidth(width)
+    return e
+
+
+def _check(text, checked=False):
+    c = QCheckBox(text)
+    c.setChecked(bool(checked))
+    return c
+
+
+class KizilApp(QMainWindow):
+    MASK_DOMAINS = ("vk.ru", "lenta.ru", "ya.ru", "yandex.ru", "mail.ru", "ok.ru", "google.com", "microsoft.com", "apple.com", "common.dot.dns.yandex.net")
+    MASK_PROTOCOLS = ("quic", "dns", "stun", "sip")
+    MASK_BROWSERS = ("curl", "random", "chrome", "firefox")
+
+    def __init__(self):
+        super().__init__()
+        self.s = settings_mod.load()
+        self.pool = QThreadPool.globalInstance()
+        # Сигналы ПРИВЯЗАНЫ к окну (parent=self): без родителя QObject после
+        # GC умирал, и воркеры на shutdown ловили "Signal source has been deleted".
+        self.signals = WorkerSignals(self)
+        self.proc = zapret_mgr.ZapretProcess()
+        self.gc_runner = None
+        self.ws_probe_stop = threading.Event()
+        self.combined_probe_stop = threading.Event()
+        self.simple_stop = threading.Event()
+        self.simple_busy = False
+        self.simple_state = "off"
+        self._simple_busy_since = 0.0
+        self._header_ws_connected = False
+        self._header_z_running = False
+        self._gc_best = []
+        self.signals.log.connect(self._append_log)
+        self.signals.progress.connect(self._on_simple_progress)
+        self.signals.diag.connect(self._on_diag_signal)
+        self.signals.finished.connect(self._on_result_dispatch)
+        self.signals.failed.connect(self._on_failed_dispatch)
+        self._build()
+        self._sync_from_settings()
+        self._refresh_status()
+        self._refresh_combined_status()
+        self._header_timer = QTimer(self)
+        self._header_timer.timeout.connect(self._header_tick)
+        self._header_timer.start(5000)
+        QTimer.singleShot(600, self._startup_tasks)
+
+    # ---------- helpers ----------
+    def _log(self, msg):
+        self.signals.log.emit(str(msg))
+
+    def _run_bg(self, name, fn):
+        self.pool.start(TaskWorker(name, fn, self.signals))
+
+    def _on_simple_progress(self, done, total, label):
+        self._simple_set_status("Проверяю способы: %s (%s/%s)" % (label, done + 1, total))
+        self._simple_progress_set(done, total, label)
+
+    def _on_diag_signal(self, report):
+        self._set_diag_text(report)
+        self._append_log("Диагностика завершена")
+
+    def _append_log(self, msg):
+        try:
+            self.logtxt.appendPlainText(str(msg))
+            self.logtxt.verticalScrollBar().setValue(self.logtxt.verticalScrollBar().maximum())
+        except Exception:
+            pass
+
+    def _save_settings(self):
+        try:
+            self.s["strategy"] = self.strategy_combo.currentText()
+            self.s["game_filter_mode"] = self.game_mode_combo.currentText()
+            self.s["game_tcp_range"] = self.game_tcp_edit.text().strip() or "1024-65535"
+            self.s["game_udp_range"] = self.game_udp_edit.text().strip() or "1024-65535"
+            self.s["youtube_ws_mode"] = self.yt_ws_combo.currentText()
+            self.s["check_updates"] = bool(self.check_upd_check.isChecked())
+            settings_mod.save(self.s)
+        except Exception:
+            pass
+
+    # ---------- layout ----------
+    def _build(self):
+        self.setWindowTitle("%s v%s" % (__app_name__, __version__))
+        # Всегда открываемся в простом режиме: сохранённый ui_mode=manual игнорируем при старте.
+        self._initial_manual = False
+        try:
+            if (self.s.get("ui_mode") or "simple") != "simple":
+                self.s["ui_mode"] = "simple"
+                settings_mod.save(self.s)
+        except Exception:
+            pass
+        self.resize(1020, 760) if self._initial_manual else self.resize(860, 620)
+        self.setMinimumSize(860, 620)
+        self.setStyleSheet(METALLIC_QSS)
+        try:
+            icon_png = paths.assets_dir() / "pineapple.png"
+            if icon_png.exists():
+                from PySide6.QtGui import QIcon
+                self.setWindowIcon(QIcon(str(icon_png)))
+        except Exception:
+            pass
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        # Тонкая металлическая кромка сверху (акцент, без градиентного текста).
+        strip = QFrame()
+        strip.setFixedHeight(3)
+        strip.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #155E75, stop:0.5 #22D3EE, stop:1 #3E6D99);")
+        root.addWidget(strip)
+        top = QWidget()
+        th = QHBoxLayout(top)
+        th.setContentsMargins(16, 10, 16, 6)
+        self.status_label = QLabel("...")
+        self.status_label.setObjectName("headerStatus")
+        th.addWidget(self.status_label)
+        th.addStretch(1)
+        self.admin_label = QLabel("")
+        self.admin_label.setObjectName("adminLabel")
+        th.addWidget(self.admin_label)
+        self.btn_admin = _btn("Режим админа", self._elevate)
+        th.addWidget(self.btn_admin)
+        self._refresh_admin_button()
+        root.addWidget(top)
+        self._build_modebar(root)
+        # Простой режим целиком.
+        self.simple_frame = QWidget()
+        self._build_simple(self.simple_frame)
+        root.addWidget(self.simple_frame)
+        # Ручной режим: весь прежний интерфейс.
+        # manual_frame ОБЯЗАН быть в root layout главного окна (parent=central),
+        # иначе setVisible() откроет его отдельным top-level окном поверх главного.
+        self.manual_frame = QWidget(central)
+        ml = QVBoxLayout(self.manual_frame)
+        ml.setContentsMargins(8, 4, 8, 8)
+        comb = _panel("Общий статус", self.manual_frame)
+        ch = QHBoxLayout(comb)
+        self.combined_status_label = QLabel("Общий статус: ...")
+        ch.addWidget(self.combined_status_label)
+        ch.addStretch(1)
+        ch.addWidget(_btn("Обновить общий статус", self._refresh_combined_status))
+        ml.addWidget(comb)
+        self.tabs = QTabWidget()
+        ml.addWidget(self.tabs, 1)
+        self._build_zapret(self.tabs)
+        self._build_goodcheck(self.tabs)
+        self._build_wiresock(self.tabs)
+        self._build_combined(self.tabs)
+        self._build_diag(self.tabs)
+        log_panel = _panel("Лог", self.manual_frame)
+        ll = QVBoxLayout(log_panel)
+        self.logtxt = QPlainTextEdit()
+        self.logtxt.setReadOnly(True)
+        self.logtxt.setMaximumBlockCount(5000)
+        ll.addWidget(self.logtxt)
+        brow = _row([_btn("Очистить лог", self._clear_log), _btn("Сохранить лог", self._save_log), _btn("Открыть папку данных", lambda: open_path(paths.work_dir()))])
+        ll.addWidget(brow)
+        ml.addWidget(log_panel)
+        root.addWidget(self.manual_frame)
+        if self._initial_manual:
+            self.simple_frame.setVisible(False)
+        else:
+            self.manual_frame.setVisible(False)
+        self._refresh_modebar()
+        self._simple_paint()
+
+    def _build_modebar(self, parent_layout):
+        bar = QWidget()
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(16, 4, 16, 4)
+        self.mode_label = QLabel("Самостоятельный режим" if not self._initial_manual else "Ручной режим")
+        self.btn_mode_simple = _btn("Самостоятельный режим", self._show_simple)
+        self.btn_mode_manual = _btn("Ручной режим", self._show_manual)
+        h.addWidget(self.btn_mode_simple)
+        h.addWidget(self.btn_mode_manual)
+        h.addWidget(self.mode_label)
+        h.addStretch(1)
+        parent_layout.addWidget(bar)
+
+    def _refresh_modebar(self):
+        try:
+            manual = (self.s.get("ui_mode") or "simple") == "manual"
+            self.mode_label.setText("Ручной режим" if manual else "Самостоятельный режим")
+            self.btn_mode_simple.setEnabled(manual)
+            self.btn_mode_manual.setEnabled(not manual)
+        except Exception:
+            pass
+
+    def _show_simple(self):
+        self.s["ui_mode"] = "simple"
+        settings_mod.save(self.s)
+        self.manual_frame.setVisible(False)
+        self.simple_frame.setVisible(True)
+        self.resize(860, 620)
+        self._refresh_modebar()
+        self._simple_paint()
+
+    def _show_manual(self):
+        self.s["ui_mode"] = "manual"
+        settings_mod.save(self.s)
+        self.simple_frame.setVisible(False)
+        self.manual_frame.setVisible(True)
+        self.resize(1020, 760)
+        self._refresh_modebar()
+
+    def _clear_log(self):
+        self.logtxt.clear()
+
+    def _save_log(self):
+        try:
+            p = paths.logs_dir() / "app-log.txt"
+            p.write_text(self.logtxt.toPlainText(), encoding="utf-8")
+            self._log("Лог сохранён: " + str(p))
+        except Exception as exc:
+            QMessageBox.critical(self, __app_name__, str(exc))
+
+    def _startup_tasks(self):
+        if self.s.get("check_updates", True):
+            def task(log):
+                try:
+                    local, remote = zapret_mgr.check_updates()
+                    if remote and local and remote != local:
+                        log("Доступна новая версия zapret Flowseal: %s (установлена %s). Релизы: https://github.com/Flowseal/zapret-discord-youtube/releases" % (remote, local))
+                    else:
+                        log("Фаза актуальна: %s" % (local or "?")) if False else log("zapret Flowseal актуален: %s" % (local or "?"))
+                except Exception as exc:
+                    log("Проверка обновлений zapret пропущена: %s" % exc)
+            self._run_bg("updates", task)
+
+    def closeEvent(self, ev):
+        try:
+            if self.gc_runner is not None:
+                self.gc_runner.stop()
+        except Exception:
+            pass
+        try:
+            self._save_settings()
+        except Exception:
+            pass
+        try:
+            if self.proc.is_running():
+                self.proc.stop()
+        except Exception:
+            pass
+        super().closeEvent(ev)
+
+    def _refresh_admin_button(self):
+        try:
+            if is_admin():
+                self.admin_label.setText("Администратор")
+                self.btn_admin.setEnabled(False)
+                self.btn_admin.setToolTip("Приложение уже запущено с правами администратора")
+            else:
+                self.admin_label.setText("")
+                self.btn_admin.setEnabled(True)
+                self.btn_admin.setToolTip("Перезапустить приложение с правами администратора (UAC)")
+        except Exception:
+            pass
+    
+    def _elevate(self):
+        try:
+            if relaunch_admin():
+                self.close()
+        except Exception as exc:
+            QMessageBox.critical(self, __app_name__, str(exc))
+
+    # ---------- Самостоятельный (простой) режим ----------
+    def _simple_resolved_for(self, zapret, ws_key):
+        return {"zapret": zapret, "ws_dpi": dict(warp.DPI_PRESETS.get(ws_key or "off", {})), "ws_key": ws_key or "off"}
+
+    def _simple_readout(self):
+        zapret = (self.s.get("simple_last_zapret") or "").strip()
+        ws_key = self.s.get("simple_last_ws_key")
+        kind = (self.s.get("simple_last_kind") or "").strip().lower()
+        if not zapret and not ws_key:
+            zapret = (self.s.get("strategy") or "").strip()
+            ws_key = self.s.get("ws_dpi_preset") or "masque"
+            kind = "both" if zapret and ws_key else "ws"
+        if ws_key is None:
+            ws_key = ""
+        ws_key = str(ws_key)
+        if not kind:
+            kind = "zapret" if ws_key == "" else "ws"
+        if kind == "zapret":
+            ws_key = ""
+        elif not ws_key:
+            ws_key = "off"
+        if not zapret:
+            zapret = "off"
+        return (zapret, ws_key, kind)
+
+    def _simple_save_choice(self, zapret, ws_key, kind, best_label=None, score=None, total=None):
+        try:
+            self.s["simple_last_zapret"] = zapret or "off"
+            self.s["simple_last_ws_key"] = ws_key if ws_key is not None else ""
+            self.s["simple_last_kind"] = kind or "ws"
+            if best_label is not None:
+                self.s["simple_best_label"] = best_label or ""
+            if score is not None:
+                self.s["simple_best_score"] = int(score or 0)
+            if total is not None:
+                self.s["simple_best_total"] = int(total or 0)
+            if ws_key:
+                self.s["ws_dpi_preset"] = ws_key
+            settings_mod.save(self.s)
+        except Exception:
+            pass
+
+    def _simple_best_text(self):
+        score = int(self.s.get("simple_best_score") or 0)
+        total = int(self.s.get("simple_best_total") or 0)
+        if total > 0:
+            return "Лучший способ: %s — %d/%d откликов" % (self.s.get("simple_best_label") or "—", score, total)
+        return "Способы ещё не проверялись — нажмите «Проверить способы»"
+
+    def _simple_set_status(self, text):
+        try:
+            self.simple_status_label.setText(text)
+        except Exception:
+            pass
+
+    def _simple_paint(self, animate=True):
+        try:
+            state = getattr(self, "simple_state", "off")
+            if state == "on":
+                self.power_switch.set_on(True, animate=animate)
+                self.simple_label.setText("ВКЛ")
+                self.simple_power_btn.setText("ВЫКЛ")
+                self.simple_power_btn.setEnabled(True)
+            elif state == "busy":
+                self.power_switch.set_busy()
+                self.simple_label.setText("…")
+                self.simple_power_btn.setText("…")
+                self.simple_power_btn.setEnabled(False)
+            elif state == "error":
+                self.power_switch.set_error()
+                self.simple_label.setText("ОШИБКА")
+                self.simple_power_btn.setText("ВКЛ")
+                self.simple_power_btn.setEnabled(True)
+            else:
+                self.power_switch.set_on(False, animate=animate)
+                self.simple_label.setText("ВЫКЛ")
+                self.simple_power_btn.setText("ВКЛ")
+                self.simple_power_btn.setEnabled(True)
+            self._simple_probe_refresh()
+        except Exception:
+            pass
+
+    def _simple_probe_refresh(self):
+        try:
+            if not hasattr(self, "btn_simple_probe"):
+                return
+            state = getattr(self, "simple_state", "off")
+            busy = bool(getattr(self, "simple_busy", False)) or state == "busy"
+            vpn_on = state == "on" or bool(getattr(self, "_header_ws_connected", False)) or bool(getattr(self, "_header_z_running", False))
+            enabled = (not busy) and (not vpn_on) and state in ("off", "error")
+            self.btn_simple_probe.setEnabled(enabled)
+        except Exception:
+            pass
+
+    def _toggle_power(self):
+        if getattr(self, "simple_busy", False):
+            return
+        if getattr(self, "simple_state", "off") == "on":
+            self._simple_stop()
+        else:
+            self._simple_start()
+
+    def _simple_arm_watchdog(self):
+        self._simple_busy_since = time.time()
+        QTimer.singleShot(90000, self._simple_watchdog_fire)
+
+    def _simple_watchdog_fire(self):
+        try:
+            if not getattr(self, "simple_busy", False) and getattr(self, "simple_state", "off") != "busy":
+                return
+            since = getattr(self, "_simple_busy_since", 0) or 0
+            if since and (time.time() - since) < 85:
+                return
+            actual_on = bool(getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False))
+            self._log("Самостоятельный режим: операция не завершилась за 90 с — снимаю busy по фактическому состоянию шапки")
+            self.simple_busy = False
+            self._simple_busy_since = 0.0
+            self.simple_state = "on" if actual_on else "off"
+            self._simple_set_status("VPN включён" if actual_on else "VPN выключен")
+            self._simple_paint()
+        except Exception:
+            pass
+
+    def _simple_sync_passive(self):
+        try:
+            actual_on = bool(getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False))
+            shown_on = getattr(self, "simple_state", "off") == "on"
+            busy = bool(getattr(self, "simple_busy", False)) or getattr(self, "simple_state", "off") == "busy"
+            since = getattr(self, "_simple_busy_since", 0) or 0
+            # Факт подключения наступил, а фоновая задача (CLI connect/status/endpoint)
+            # ещё не дошла до finished: не ждём watchdog 90 с — снимаем ожидание
+            # и анимируем росток в полный ананас сразу. Сама задача при завершении
+            # уже не нужна для экрана (диспетчер повторно выставит ВКЛ).
+            if busy and actual_on:
+                self._log("Самостоятельный режим: VPN фактически включён (шапка) — снимаю ожидание, росток дорастает до ананаса")
+                self.simple_busy = False
+                self._simple_busy_since = 0.0
+                self.simple_state = "on"
+                self._sync_off_streak = 0
+                self._simple_paint(animate=True)
+                zapret, ws_key, kind = self._simple_readout()
+                self._simple_set_status("VPN включён: %s" % combined.describe_resolved(self._simple_resolved_for(zapret, ws_key)))
+                return
+            if busy:
+                if since and (time.time() - since) >= 90:
+                    self._log("Самостоятельный режим: busy дольше 90 с — привожу к факту (VPN %s)" % ("включён" if actual_on else "выключен"))
+                    self.simple_busy = False
+                    self._simple_busy_since = 0.0
+                    self.simple_state = "on" if actual_on else "off"
+                    self._simple_set_status("VPN включён" if actual_on else "VPN выключен")
+                    self._simple_paint()
+                return
+            # Анти-мерцание: одиночный ложный "выключено" от шапки (CLI не ответил
+            # за таймаут) не гасит экран — нужно два подряд (тика по 5 с).
+            if actual_on:
+                self._sync_off_streak = 0
+            elif shown_on:
+                self._sync_off_streak = int(getattr(self, "_sync_off_streak", 0) or 0) + 1
+                if self._sync_off_streak < 2:
+                    return
+                self._sync_off_streak = 0
+            if actual_on and not shown_on:
+                self.simple_state = "on"
+                # Пассивный sync по шапке — без анимации: факт уже наступил,
+                # росток/ананас показываем сразу в финальном виде.
+                self._simple_paint(animate=False)
+                zapret, ws_key, kind = self._simple_readout()
+                self._simple_set_status("VPN включён: %s" % combined.describe_resolved(self._simple_resolved_for(zapret, ws_key)))
+            elif shown_on and not actual_on:
+                self.simple_state = "off"
+                self._simple_paint(animate=False)
+                self._simple_set_status("VPN выключён")
+        except Exception:
+            pass
+
+    def _simple_bootstrap_in_task(self, log):
+        bootstrap.ensure_wiresock_services(log=log)
+        prof = bootstrap.ensure_profile(self.s, log=log, ensure_imported=self._ensure_profile_imported)
+        if prof and prof != (self.s.get("warp_profile_name") or ""):
+            self.s["warp_profile_name"] = prof
+        return prof
+
+    def _simple_start(self):
+        if self.simple_busy:
+            return
+        ui = self._capture_ui_state()
+        zapret, ws_key, kind = self._simple_readout()
+        ui_prof = (ui.get("ws_profile") or "").strip()
+        if ui_prof:
+            self.s["warp_profile_name"] = ui_prof
+        resolved = self._simple_resolved_for(zapret, ws_key)
+        self.simple_busy = True
+        self.simple_state = "busy"
+        self._simple_arm_watchdog()
+        self._simple_paint()
+        self._simple_set_status("Готовлю WireSock и включаю обход: %s…" % combined.describe_resolved(resolved))
+        def task(log):
+            prof = self._simple_bootstrap_in_task(log)
+            log("Самостоятельный режим: профиль для запуска: %s" % prof)
+            m_start, m_stop, m_run = self._combined_callbacks()
+            if kind == "zapret":
+                combined.stop_combined(log, manual_stop=m_stop, manual_running=m_run)
+                m_start(zapret)
+                log("Самостоятельный режим: Zapret запущен вручную: %s (WireSock отключён)" % zapret)
+                result = {"zapret": "manual", "ws": "untouched"}
+            else:
+                result = combined.start_combined(log, self.s, resolved, ws_profile=prof, ws_opts=ui.get("ws_opts"), zapret_mode="manual", manual_start=m_start, manual_stop=m_stop, manual_running=m_run, ensure_imported=self._ensure_profile_imported)
+            return {"result": result, "zapret": zapret, "ws_key": ws_key, "kind": kind, "prof": prof}
+        self._run_bg("simple_start", task)
+
+    def _simple_stop(self):
+        if self.simple_busy:
+            return
+        ui = self._capture_ui_state()
+        self.simple_busy = True
+        self.simple_state = "busy"
+        self._simple_arm_watchdog()
+        self._simple_paint()
+        self._simple_set_status("Выключаю обход…")
+        def task(log):
+            m_start, m_stop, m_run = self._combined_callbacks()
+            result = combined.stop_combined(log, manual_stop=m_stop, manual_running=m_run)
+            return {"result": result}
+        self._run_bg("simple_stop", task)
+
+    def _simple_progress_set(self, done, total, label=None):
+        try:
+            total = int(total or 0)
+            done = int(done or 0)
+        except Exception:
+            return
+        try:
+            if total > 0:
+                shown = max(0, min(done, total))
+                self.simple_progress.setMaximum(total)
+                self.simple_progress.setValue(shown)
+                pct = int(100.0 * shown / total) if total else 0
+                self.simple_progress_label.setText("Проверено %d из %d (%d%%)" % (shown, total, pct))
+            else:
+                self.simple_progress.setMaximum(100)
+                self.simple_progress.setValue(0)
+                self.simple_progress_label.setText("")
+        except Exception:
+            pass
+
+    def _simple_progress_reset(self):
+        try:
+            self.simple_progress.setMaximum(100)
+            self.simple_progress.setValue(0)
+            self.simple_progress_label.setText("")
+        except Exception:
+            pass
+
+    def _simple_probe_start(self):
+        if self.simple_busy:
+            return
+        if getattr(self, "simple_state", "off") == "on" or getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False):
+            self._simple_set_status("VPN включён — сначала выключите его (тумблер или вкладки), затем можно проверять способы")
+            return
+        ui = self._capture_ui_state()
+        ui_prof = (ui.get("ws_profile") or "").strip()
+        if ui_prof:
+            self.s["warp_profile_name"] = ui_prof
+        level = (self.s.get("simple_test_level") or "quick")
+        try:
+            if hasattr(self, "simple_level_combo"):
+                level = "full" if "Полн" in self.simple_level_combo.currentText() else "quick"
+        except Exception:
+            pass
+        self.s["simple_test_level"] = level
+        if QMessageBox.question(self, __app_name__, "Проверить способы обхода (%s)?\n\nПо очереди будут подняты Zapret/WireSock, замерено число откликов и выбран лучший. Исходный DPI профиля не изменится (probe на клоне), в конце лучший способ будет применён.%s Продолжить?" % ("полные тесты — все стратегии, дольше" if level == "full" else "простые тесты — быстрый набор", "\nЕсли простые ничего не дадут, автоматически запустятся полные." if level == "quick" else ""), QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._save_settings()
+        self.simple_stop.clear()
+        self.simple_busy = True
+        self.simple_state = "busy"
+        self._simple_arm_watchdog()
+        self._simple_paint()
+        try:
+            self.btn_simple_probe.setText("Проверяю…")
+            self.btn_simple_probe.setEnabled(False)
+        except Exception:
+            pass
+        try:
+            self.btn_simple_probe_stop.setEnabled(True)
+        except Exception:
+            pass
+        self._simple_set_status("Проверяю способы обхода…")
+        self._simple_progress_reset()
+        checklist = self.s.get("combined_checklist") or "default - googlevideo and youtube.txt"
+        timeout = int(self.s.get("combined_probe_timeout") or 4)
+        def task(log):
+            prof = self._simple_bootstrap_in_task(log)
+            log("Самостоятельный режим: профиль для проверки: %s" % prof)
+            m_start, m_stop, m_run = self._combined_callbacks()
+            tried = []
+            results = {}
+            if level == "full":
+                cands = combined.full_candidates(self.s)
+                log("Самостоятельный режим: ПОЛНЫЕ тесты, способов: %d (все стратегии Zapret × WS-DPI + Zapret-only)" % len(cands))
+            else:
+                cands = combined.simple_candidates(self.s)
+                log("Самостоятельный режим: ПРОСТЫЕ тесты, способов: %d" % len(cands))
+            def _prog(done, total, label):
+                self.signals.progress.emit(done, total, label)
+            results = combined.probe_matrix(log, self.s, prof, cands, checklist_name=checklist, timeout=timeout, manual_start=m_start, manual_stop=m_stop, manual_running=m_run, ensure_imported=self._ensure_profile_imported, stop_check=lambda: self.simple_stop.is_set(), zapret_mode="manual", on_progress=_prog)
+            tried = list(cands)
+            best_label, best = combined.best_candidate(results)
+            if not best_label and level == "quick" and not self.simple_stop.is_set():
+                log("Самостоятельный режим: простые тесты дали 0 — автоматически запускаю ПОЛНЫЕ тесты (все стратегии)")
+                extra = combined.missing_candidates(combined.full_candidates(self.s), tried)
+                log("Самостоятельный режим: дополнительно способов: %d" % len(extra))
+                if extra:
+                    def _prog2(done, total, label):
+                        self.signals.progress.emit(len(tried) + done, len(tried) + total, label)
+                    res2 = combined.probe_matrix(log, self.s, prof, extra, checklist_name=checklist, timeout=timeout, manual_start=m_start, manual_stop=m_stop, manual_running=m_run, ensure_imported=self._ensure_profile_imported, stop_check=lambda: self.simple_stop.is_set(), zapret_mode="manual", on_progress=_prog2)
+                    results.update(res2)
+                    best_label, best = combined.best_candidate(results)
+            if best_label:
+                log("Самостоятельный режим: лучший способ: %s (%s) — %s/%s откликов" % (best_label, combined.describe_resolved(best) if best else "—", best.get("score"), best.get("total")))
+            else:
+                log("Самостоятельный режим: ни один способ не дал откликов (все 0) — лучший не выбран, текущий способ не меняю. Проверьте службы WireSock в ручном режиме.")
+            return {"results": results, "best_label": best_label, "best": best, "prof": prof, "ui_opts": ui.get("ws_opts"), "level": level}
+        self._run_bg("simple_probe", task)
+
+    def _simple_probe_apply(self, val, log):
+        best = (val or {}).get("best") or {}
+        best_label = (val or {}).get("best_label") or ""
+        prof = (val or {}).get("prof") or ""
+        if not best_label or best.get("score") is None:
+            log("Самостоятельный режим: ни один способ не дал откликов — применяю текущий")
+            return
+        zapret = best.get("zapret") or "off"
+        ws_key = best.get("ws_key") or "off"
+        kind = best.get("kind") or (("zapret" if ws_key == "" else "ws"))
+        applied = {"zapret": zapret, "ws_dpi": dict(best.get("ws_dpi") or {}), "ws_key": ws_key, "label": best_label}
+        self._simple_save_choice(zapret, ws_key, kind, best_label=best_label, score=best.get("score"), total=best.get("total"))
+        log("Самостоятельный режим: применяю лучший способ: %s (kind=%s)" % (best_label, kind))
+        m_start, m_stop, m_run = self._combined_callbacks()
+        if kind == "zapret":
+            combined.stop_combined(log, manual_stop=m_stop, manual_running=m_run)
+            m_start(zapret)
+            log("Самостоятельный режим: Zapret запущен вручную: %s (WireSock отключён)" % zapret)
+        else:
+            combined.start_combined(log, self.s, applied, ws_profile=prof, ws_opts=(val or {}).get("ui_opts"), zapret_mode="manual", manual_start=m_start, manual_stop=m_stop, manual_running=m_run, ensure_imported=self._ensure_profile_imported)
+
+    def _build_simple(self, parent):
+        col = QVBoxLayout(parent)
+        col.setContentsMargins(18, 14, 18, 14)
+        col.setSpacing(6)
+        self.simple_label = QLabel("ВЫКЛ")
+        f = QFont("Segoe UI", 20)
+        f.setBold(True)
+        self.simple_label.setFont(f)
+        self.simple_label.setAlignment(Qt.AlignCenter)
+        col.addWidget(self.simple_label)
+        sub = QLabel("Самостоятельный режим")
+        sub.setAlignment(Qt.AlignCenter)
+        sub.setObjectName("muted")
+        col.addWidget(sub)
+        wrap = QWidget()
+        wh = QHBoxLayout(wrap)
+        wh.setAlignment(Qt.AlignCenter)
+        self.power_switch = PowerSwitch()
+        self.power_switch.toggled.connect(lambda on: self._toggle_power())
+        wh.addWidget(self.power_switch)
+        self.simple_power_btn = _btn("ВКЛ", self._toggle_power)  # дублирующая кнопка скрыта: клик идёт по ростку
+        self.simple_power_btn.setVisible(False)
+        wh.addWidget(self.simple_power_btn)
+        col.addWidget(wrap)
+        self.simple_status_label = QLabel(self._simple_best_text())
+        self.simple_status_label.setWordWrap(True)
+        self.simple_status_label.setAlignment(Qt.AlignCenter)
+        col.addWidget(self.simple_status_label)
+        self.simple_progress = QProgressBar()
+        self.simple_progress.setMaximum(100)
+        self.simple_progress.setValue(0)
+        self.simple_progress.setTextVisible(False)
+        col.addWidget(self.simple_progress)
+        self.simple_progress_label = QLabel("")
+        self.simple_progress_label.setAlignment(Qt.AlignCenter)
+        self.simple_progress_label.setObjectName("muted")
+        col.addWidget(self.simple_progress_label)
+        lvl = _row([QLabel("Тесты:")])
+        self.simple_level_combo = _combo(["Простые тесты", "Полные тесты"], current="Полные тесты" if (self.s.get("simple_test_level") or "quick") == "full" else "Простые тесты")
+        lvl.layout().insertWidget(1, self.simple_level_combo)
+        col.addWidget(lvl, alignment=Qt.AlignCenter)
+        brow = QWidget()
+        bh = QHBoxLayout(brow)
+        bh.setAlignment(Qt.AlignCenter)
+        self.btn_simple_probe = _btn("Проверить способы", self._simple_probe_start)
+        bh.addWidget(self.btn_simple_probe)
+        col.addWidget(brow)
+        srow = QWidget()
+        sh = QHBoxLayout(srow)
+        sh.setAlignment(Qt.AlignCenter)
+        self.btn_simple_probe_stop = _btn("Стоп проверки", lambda: self.simple_stop.set())
+        self.btn_simple_probe_stop.setEnabled(False)
+        sh.addWidget(self.btn_simple_probe_stop)
+        col.addWidget(srow)
+        hint = QLabel("Клик по ростку включает лучший найденный способ обхода (или текущий, если проверка ещё не запускалась): росток вырастет в ананас, когда подключение активно. Простые тесты — быстрый набор; если они ничего не дали, автоматически запустятся полные (все стратегии Zapret). Детали — кнопка «Ручной режим» сверху.")
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setObjectName("muted")
+        col.addWidget(hint)
+        col.addStretch(1)
+
+    # ---------- helpers поверх backend ----------
+    def _combined_callbacks(self):
+        def _start(strategy):
+            self.proc.start(strategy, self.s, on_line=lambda line: self.signals.log.emit("[winws2] " + line))
+        def _stop():
+            self.proc.stop()
+        def _running():
+            return self.proc.is_running()
+        return _start, _stop, _running
+
+    def _capture_ui_state(self):
+        ui = {"strategy": self.s.get("strategy") or "", "ws_profile": self.s.get("warp_profile_name") or "", "ws_opts": {}}
+        try:
+            if hasattr(self, "strategy_combo"):
+                ui["strategy"] = self.strategy_combo.currentText()
+            if hasattr(self, "ws_profile_combo"):
+                ui["ws_profile"] = self.ws_profile_combo.currentText().strip()
+            if hasattr(self, "ws_log_combo"):
+                ui["ws_opts"]["log_level"] = self.ws_log_combo.currentText() or None
+            if hasattr(self, "ws_lac_check"):
+                ui["ws_opts"]["lac"] = bool(self.ws_lac_check.isChecked())
+            if hasattr(self, "ws_lock_combo"):
+                ui["ws_opts"]["network_lock"] = self.ws_lock_combo.currentText().strip() or None
+        except Exception:
+            pass
+        return ui
+
+    def _ensure_profile_imported(self, prof, log):
+        prof = (prof or "").strip()
+        if not prof:
+            return False
+        try:
+            if prof in wiresock.list_profiles():
+                return True
+        except Exception as exc:
+            log("Проверка профиля %s не удалась: %s" % (prof, exc))
+            return False
+        cands = []
+        wf = ""
+        try:
+            wf = (self.warp_file_edit.text() or "").strip()
+        except Exception:
+            pass
+        if not wf:
+            wf = str(self.s.get("warp_last_file") or "").strip()
+        if wf:
+            cands.append(Path(wf))
+        try:
+            cands.append(paths.warp_dir() / (prof + ".conf"))
+        except Exception:
+            pass
+        for cand in cands:
+            try:
+                if cand.exists() and cand.stem == prof:
+                    out = wiresock.import_profile(str(cand))
+                    if out:
+                        log(out)
+                    log("Профиль %s отсутствовал в WireSock — импортирован из %s" % (prof, cand))
+                    return prof in wiresock.list_profiles()
+            except Exception as exc:
+                log("Автоимпорт профиля %s из %s не удался: %s" % (prof, cand, exc))
+        return False
+
+    def _ws_save_opts(self):
+        self.s["ws_log_level"] = self.ws_log_combo.currentText()
+        self.s["ws_lac"] = bool(self.ws_lac_check.isChecked())
+        self.s["ws_network_lock"] = self.ws_lock_combo.currentText().strip()
+        self.s["warp_last_file"] = self.warp_file_edit.text().strip()
+        self.s["warp_profile_name"] = self.ws_profile_combo.currentText().strip()
+        try:
+            self._warp_collect_options()
+        except Exception:
+            pass
+        settings_mod.save(self.s)
+
+    def _ws_emb_refresh(self):
+        try:
+            internal, states = wiresock.embedded_status()
+            if internal:
+                txt = "Встроенные службы: RUNNING"
+            else:
+                try:
+                    ext_running, ext_states, _c = wiresock.external_status()
+                except Exception:
+                    ext_running, ext_states = False, {}
+                if ext_running:
+                    txt = "Внешние службы WireSock: RUNNING — работаем через них (GUI закроется перед операциями)"
+                elif any(states.values()) or any(ext_states.values()):
+                    txt = "Службы WireSock установлены, но не запущены"
+                else:
+                    txt = "Службы WireSock не установлены"
+            self.ws_emb_label.setText(txt)
+        except Exception as exc:
+            self.ws_emb_label.setText("WireSock: " + str(exc))
+
+    def _ws_dpi_preset_name(self, dpi):
+        if not dpi:
+            return "без DPI"
+        keys = frozenset((dpi or {}).keys())
+        for name, preset in warp.DPI_PRESETS.items():
+            if frozenset(preset.keys()) == keys:
+                return name
+        return "свой (%s)" % (", ".join(sorted(keys)) or "пустой")
+
+    def _format_dpi_status(self, st):
+        if not isinstance(st, dict):
+            return "DPI: — | WireSock: —"
+        if st.get("z_error"):
+            zdpi = "ошибка"
+        elif st.get("z_installed") and st.get("z_state") == "RUNNING":
+            zdpi = "служба работает"
+        elif st.get("z_installed"):
+            zdpi = "служба %s" % (st.get("z_state") or "?")
+        elif st.get("z_manual") or st.get("z_proc"):
+            zdpi = "winws2 вручную"
+        else:
+            zdpi = "выкл"
+        strat = st.get("z_strategy")
+        if strat and zdpi != "выкл":
+            zdpi += " · " + str(strat)
+        wdpi = st.get("ws_dpi_preset_name") or ""
+        if st.get("ws_dpi_error"):
+            wdpi = "ошибка" if not wdpi else wdpi + " (ошибка чтения)"
+        elif not wdpi and st.get("ws_profile"):
+            wdpi = "не читается"
+        elif not wdpi:
+            wdpi = "нет профиля"
+        if st.get("ws_error"):
+            ws = "ошибка"
+        elif st.get("ws_connected"):
+            ws = "подключён"
+            ap = st.get("ws_active_profile")
+            if ap:
+                ws += " · " + str(ap)
+            elif st.get("ws_profile"):
+                ws += " · " + str(st["ws_profile"])
+        elif st.get("ws_internal"):
+            ws = "службы готовы"
+        elif st.get("ws_states") and any(st["ws_states"].values()):
+            ws = "службы работают, туннель выкл"
+        else:
+            ws = "выкл"
+        return "DPI Zapret: %s | DPI WireSock: %s | WireSock: %s" % (zdpi, wdpi, ws)
+
+    def _gather_status(self, strategy="", ws_profile=""):
+        st = {}
+        try:
+            st["z_installed"] = zapret_mgr.service_installed()
+            st["z_state"] = zapret_mgr.service_state(zapret_mgr.SERVICE_NAME)
+            st["z_manual"] = self.proc.is_running()
+            st["z_proc"] = process_running("winws2.exe")
+            st["z_strategy"] = zapret_mgr.current_strategy_from_registry() or strategy or self.s.get("strategy", "")
+        except Exception as exc:
+            st["z_error"] = str(exc)
+        try:
+            st["ws_internal"], st["ws_states"] = wiresock.embedded_status()
+        except Exception as exc:
+            st["ws_error"] = str(exc)
+        try:
+            st["ws_connected"] = wiresock.is_connected()
+        except Exception:
+            st["ws_connected"] = False
+        try:
+            st["ws_active_profile"] = wiresock._active_profile_name() or ""
+        except Exception:
+            st["ws_active_profile"] = ""
+        st["ws_profile"] = ws_profile or (self.s.get("warp_profile_name") or "")
+        st["gc_last"] = self.s.get("mode_last_check") or ""
+        st["together"] = bool(self.s.get("mode_together"))
+        st["prefer"] = self.s.get("mode_prefer") or "auto"
+        return st
+
+    def _format_combined(self, st):
+        if not isinstance(st, dict):
+            return "Общий статус: —"
+        if st.get("z_error"):
+            z = "ошибка"
+        elif st.get("z_installed"):
+            z = "служба %s" % (st.get("z_state") or "?")
+        elif st.get("z_manual") or st.get("z_proc"):
+            z = "запущен вручную"
+        else:
+            z = "выкл"
+        if st.get("z_strategy") and z != "выкл":
+            z += " · " + str(st["z_strategy"])
+        if st.get("ws_error"):
+            w = "ошибка"
+        elif st.get("ws_connected"):
+            w = "подключён" + ((" · " + st["ws_profile"]) if st.get("ws_profile") else "")
+        elif st.get("ws_internal"):
+            w = "службы готовы"
+        elif st.get("ws_states") and any(st["ws_states"].values()):
+            w = "внешние службы"
+        else:
+            w = "выкл"
+        gc = st.get("gc_last") or "не запускался"
+        mode = " · вместе" if st.get("together") else ""
+        return "Zapret: %s | WireSock: %s | GoodCheck: %s%s" % (z, w, gc, mode)
+
+    def _gather_status_deep(self, log=lambda m: None):
+        ui_prof = (self.s.get("warp_profile_name") or "").strip()
+        st = self._gather_status(ws_profile=ui_prof)
+        active = st.get("ws_active_profile") or ""
+        target = active or ui_prof
+        if not target:
+            try:
+                found, _src = bootstrap.find_existing_profile(self.s, log=lambda _m: None)
+                target = found or ""
+                if target and not ui_prof:
+                    st["ws_profile"] = target
+            except Exception as exc:
+                log("Шапка статуса: поиск профиля: %s" % exc)
+        dpi, dpi_err = {}, ""
+        if target:
+            try:
+                dpi = wiresock.get_profile_dpi(target)
+            except Exception as exc:
+                dpi_err = str(exc)
+                log("Шапка статуса: не прочитал DPI профиля %s: %s" % (target, exc))
+        st["ws_dpi"] = dpi
+        st["ws_dpi_error"] = dpi_err
+        st["ws_dpi_preset_name"] = self._ws_dpi_preset_name(dpi) if (dpi or dpi_err) else ""
+        return st
+
+    def _refresh_status(self):
+        def task(log):
+            return self._gather_status_deep(log)
+        self._run_bg("header_status", task)
+        try:
+            self.ipset_label.setText("IPSet фильтр: " + zapret_mgr.ipset_status())
+        except Exception:
+            pass
+
+    def _refresh_combined_status(self):
+        ui = self._capture_ui_state()
+        def task(log):
+            return self._gather_status(ui["strategy"], ui["ws_profile"])
+        self._run_bg("combined_status", task)
+
+    def _header_tick(self):
+        try:
+            self._refresh_status()
+        except Exception:
+            pass
+
+    # ---------- Zapret tab ----------
+    def _build_zapret(self, tabs):
+        f, lay = _scroll_page("Zapret (Flowseal)", tabs)
+        strata = zapret_mgr.list_strategies()
+        r1 = _panel("Стратегия winws2", f)
+        lay.addWidget(r1)
+        l1 = QVBoxLayout(r1)
+        self.strategy_combo = _combo(strata, current=self.s.get("strategy") or (strata[0] if strata else ""), editable=False)
+        rr = _row([self.strategy_combo, _btn("Запустить вручную", self._zapret_start), _btn("Остановить", self._zapret_stop), QLabel("Ручной запуск = winws2 в фоне (лог ниже). Для автозагрузки — служба.")])
+        l1.addWidget(rr)
+        r2 = _panel("Служба Windows (zapret)", f)
+        lay.addWidget(r2)
+        l2 = QVBoxLayout(r2)
+        l2.addWidget(_row([_btn("Установить/переустановить службу", self._zapret_install), _btn("Удалить службы", self._zapret_remove), _btn("Обновить статус", self._refresh_status), _btn("Открыть service.bat", self._open_service_bat)]))
+        r3 = _panel("Настройки стратегии", f)
+        lay.addWidget(r3)
+        g3 = QGridLayout(r3)
+        g3.addWidget(QLabel("Game Filter:"), 0, 0)
+        self.game_mode_combo = _combo(list(zapret_mgr.GAME_FILTER_MODES), current=self.s.get("game_filter_mode") or "disabled")
+        g3.addWidget(self.game_mode_combo, 0, 1)
+        g3.addWidget(QLabel("TCP ports:"), 0, 2)
+        self.game_tcp_edit = _line(self.s.get("game_tcp_range") or "1024-65535", 140)
+        g3.addWidget(self.game_tcp_edit, 0, 3)
+        g3.addWidget(QLabel("UDP ports:"), 0, 4)
+        self.game_udp_edit = _line(self.s.get("game_udp_range") or "1024-65535", 140)
+        g3.addWidget(self.game_udp_edit, 0, 5)
+        g3.addWidget(QLabel("YouTube WS:"), 1, 0)
+        self.yt_ws_combo = _combo(list(zapret_mgr.YOUTUBE_WS_MODES), current=self.s.get("youtube_ws_mode") or "ws-disorder")
+        g3.addWidget(self.yt_ws_combo, 1, 1)
+        self.check_upd_check = _check("Проверять обновления zapret при старте", bool(self.s.get("check_updates", True)))
+        g3.addWidget(self.check_upd_check, 1, 2, 1, 4)
+        g3.addWidget(_btn("Сохранить настройки", lambda: (self._save_settings(), self._log("Настройки zapret сохранены"))), 2, 0)
+        hint = QLabel("Настройки применяются при (пере)запуске стратегии/службы.")
+        hint.setObjectName("muted")
+        g3.addWidget(hint, 2, 1, 1, 5)
+        r4 = _panel("Списки и файлы", f)
+        lay.addWidget(r4)
+        l4 = QVBoxLayout(r4)
+        self.ipset_label = QLabel("IPSet: ...")
+        l4.addWidget(_row([self.ipset_label, _btn("Переключить IPSet (loaded/none/any)", self._ipset_cycle), _btn("Обновить ipset-all.txt", self._ipset_update), _btn("Проверить hosts", self._hosts_check)]))
+        r5 = _panel("Фейковые пакеты (Replace Active Fakes)", f)
+        lay.addWidget(r5)
+        l5 = QVBoxLayout(r5)
+        l5.addWidget(QLabel("Текущие: Discord / Game"))
+        self.fake_cur_label = QLabel("...")
+        l5.addWidget(self.fake_cur_label)
+        self.fake_combo = _combo([], editable=False)
+        l5.addWidget(_row([QLabel("Файл фейка (.bin):"), self.fake_combo, _btn("Для Discord", lambda: self._fake_apply("discord")), _btn("Для Game", lambda: self._fake_apply("game")), _btn("Обновить список", self._fake_refresh), QLabel("После замены перезапустите стратегию/службу.")]))
+        r6 = _panel("Совместный режим Zapret + WireSock", f)
+        lay.addWidget(r6)
+        l6 = QVBoxLayout(r6)
+        self.mode_together_check = _check("Работать вместе", bool(self.s.get("mode_together")))
+        self.mode_together_check.toggled.connect(lambda _v: self._mode_collect())
+        self.mode_prefer_combo = _combo(["auto", "zapret", "wiresock"], current=self.s.get("mode_prefer") or "auto")
+        self.mode_restore_check = _check("Восстанавливать после GoodCheck", bool(self.s.get("mode_restore_after_gc", True)))
+        self.mode_restore_check.toggled.connect(lambda _v: self._mode_collect())
+        l6.addWidget(_row([self.mode_together_check, QLabel("Приоритет:"), self.mode_prefer_combo, self.mode_restore_check]))
+        l6.addWidget(_row([_btn("Вместе: старт", self._mode_start_all), _btn("Вместе: стоп", self._mode_stop_all), _btn("Статус всех", self._refresh_combined_status)]))
+        note = QLabel("GoodCheck восстанавливает Zapret/WireSock после проверки.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        l6.addWidget(note)
+        lay.addStretch(1)
+        self._fake_refresh()
+
+    def _mode_collect(self):
+        try:
+            if hasattr(self, "mode_together_check"):
+                self.s["mode_together"] = bool(self.mode_together_check.isChecked())
+            if hasattr(self, "mode_prefer_combo"):
+                self.s["mode_prefer"] = self.mode_prefer_combo.currentText().strip() or "auto"
+            if hasattr(self, "mode_restore_check"):
+                self.s["mode_restore_after_gc"] = bool(self.mode_restore_check.isChecked())
+            settings_mod.save(self.s)
+        except Exception:
+            pass
+
+    def _open_service_bat(self):
+        pth = zapret_mgr.zapret_root() / "service.bat"
+        if pth.exists():
+            open_path(pth)
+        else:
+            QMessageBox.warning(self, __app_name__, "service.bat не найден: " + str(pth))
+
+    def _zapret_start(self):
+        self._save_settings()
+        name = self.strategy_combo.currentText()
+        def task(log):
+            if zapret_mgr.service_installed():
+                log("ВНИМАНИЕ: служба zapret установлена. Ручной запуск может конфликтовать — остановите службу или удалите её.")
+            self.proc.start(name, self.s, on_line=lambda line: self.signals.log.emit("[winws2] " + line))
+            log("winws2 запущен: " + name)
+            return name
+        self._run_bg("zapret_start", task)
+
+    def _zapret_stop(self):
+        self.proc.stop()
+        self._log("winws2 остановлен")
+        QTimer.singleShot(400, self._refresh_status)
+
+    def _zapret_install(self):
+        self._save_settings()
+        name = self.strategy_combo.currentText()
+        if not is_admin():
+            if QMessageBox.question(self, __app_name__, "Нужны права администратора. Перезапустить от администратора?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+                self._elevate()
+            return
+        def task(log):
+            msg = zapret_mgr.install_service(name, self.s)
+            log(msg)
+            return msg
+        self._run_bg("zapret_install", task)
+
+    def _zapret_remove(self):
+        if not is_admin():
+            QMessageBox.warning(self, __app_name__, "Нужны права администратора")
+            return
+        if QMessageBox.question(self, __app_name__, "Удалить службы zapret/WinDivert и остановить winws2?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        def task(log):
+            self.proc.stop()
+            zapret_mgr.remove_services()
+            log("Службы удалены")
+            return True
+        self._run_bg("zapret_remove", task)
+
+    def _ipset_cycle(self):
+        def task(log):
+            st = zapret_mgr.ipset_cycle()
+            log("IPSet фильтр: " + st)
+            return st
+        self._run_bg("ipset_cycle", task)
+
+    def _ipset_update(self):
+        def task(log):
+            st = zapret_mgr.update_ipset_list(log=log)
+            log("IPSet обновлён, режим: " + st)
+            return st
+        self._run_bg("ipset_update", task)
+
+    def _hosts_check(self):
+        def task(log):
+            st = zapret_mgr.hosts_status()
+            if st == "ok":
+                log("hosts актуален")
+            elif st == "needs_update":
+                log("hosts НЕ актуален. Откройте: " + zapret_mgr.HOSTS_URL)
+                url = Path(r"C:\Windows\System32\drivers\etc\hosts")
+                local = zapret_mgr.zapret_root() / ".service" / "hosts"
+                if local.exists():
+                    open_path(local)
+                open_path(url.parent)
+            else:
+                log("Не удалось проверить hosts (статус: %s). URL: %s" % (st, zapret_mgr.HOSTS_URL))
+            return st
+        self._run_bg("hosts", task)
+
+    def _fake_refresh(self):
+        try:
+            fakes, current, _h = diag.list_fake_files()
+        except Exception as exc:
+            self._log("Фейки: ошибка — " + str(exc))
+            return
+        self.fake_combo.clear()
+        self.fake_combo.addItems(fakes)
+        if fakes and self.fake_combo.currentText() not in fakes:
+            self.fake_combo.setCurrentIndex(0)
+        self.fake_cur_label.setText("Discord UDP: %s | Game UDP: %s" % (current.get("discord", "?"), current.get("game", "?")))
+
+    def _fake_apply(self, kind):
+        fn = self.fake_combo.currentText().strip()
+        if not fn:
+            QMessageBox.warning(self, __app_name__, "Выберите файл фейка (.bin)")
+            return
+        def task(log):
+            diag.replace_active_fake(kind, fn)
+            log("Активный фейк (%s) заменён на %s" % (kind, fn))
+            return True
+        self._run_bg("fake_" + kind, task)
+
+    def _mode_start_all(self):
+        self._mode_collect()
+        self._save_settings()
+        prefer = (self.s.get("mode_prefer") or "auto").strip().lower()
+        key = "auto"
+        zapret_mode = "auto"
+        if prefer == "zapret":
+            key = "zapret_only"
+        elif prefer == "wiresock":
+            key = "wiresock_only"
+        resolved = combined.resolve_preset(key, self.s)
+        ui = self._capture_ui_state()
+        def task(log):
+            log("Совместный запуск (prefer=%s -> пресет %s, zapret_mode=%s): %s" % (prefer, key, zapret_mode, combined.describe_resolved(resolved)))
+            m_start, m_stop, m_run = self._combined_callbacks()
+            combined.start_combined(log, self.s, resolved, ws_profile=ui["ws_profile"], ws_opts=ui["ws_opts"], zapret_mode=zapret_mode, manual_start=m_start, manual_stop=m_stop, manual_running=m_run, ensure_imported=self._ensure_profile_imported)
+            return self._gather_status(ui["strategy"], ui["ws_profile"])
+        self._run_bg("mode_start", task)
+
+    def _mode_stop_all(self):
+        if QMessageBox.question(self, __app_name__, "Остановить Zapret и отключить WireSock? Службы не удаляются.", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        ui = self._capture_ui_state()
+        def task(log):
+            m_start, m_stop, m_run = self._combined_callbacks()
+            combined.stop_combined(log, manual_stop=m_stop, manual_running=m_run)
+            return self._gather_status(ui["strategy"], ui["ws_profile"])
+        self._run_bg("mode_stop", task)
+
+    def _ensure_zapret_up(self, log, strategy=None):
+        from .util import run_capture
+        if zapret_mgr.service_installed():
+            if zapret_mgr.service_state(zapret_mgr.SERVICE_NAME) != "RUNNING":
+                rc, out, err = run_capture(["sc", "start", zapret_mgr.SERVICE_NAME], timeout=30)
+                log("zapret: запуск службы rc=%s %s" % (rc, (out or err).strip()[:200]))
+            else:
+                log("zapret: служба уже запущена")
+            return True
+        if self.proc.is_running() or process_running("winws2.exe"):
+            log("zapret: winws2 уже запущен")
+            return True
+        name = strategy or self.s.get("strategy") or ""
+        m_start, _m_stop, _m_run = self._combined_callbacks()
+        m_start(name)
+        log("zapret: winws2 запущен вручную: " + str(name))
+        return True
+
+    def _ensure_wiresock_up(self, log, prof=None, ws_opts=None):
+        prof = (prof or self.s.get("warp_profile_name") or "").strip()
+        if not prof:
+            log("WireSock: профиль не выбран — пропуск")
+            return False
+        wiresock.guard(log=log)
+        if wiresock.is_connected():
+            cur = wiresock._active_profile_name()
+            if cur == prof:
+                log("WireSock: уже подключён профиль " + prof)
+                return True
+            log("WireSock: активно соединение " + str(cur) + " — переключаю на " + prof)
+        kw = {}
+        if ws_opts:
+            if ws_opts.get("log_level"):
+                kw["log_level"] = ws_opts["log_level"]
+            kw["lac"] = bool(ws_opts.get("lac"))
+            if ws_opts.get("network_lock"):
+                kw["network_lock"] = ws_opts["network_lock"]
+        out = wiresock.connect(prof, **kw)
+        if out:
+            log(out)
+        log("WireSock: подключён профиль " + prof)
+        return True
+
+    def _snapshot_before_gc(self, log, ui=None):
+        snap = {}
+        try:
+            snap["z_service"] = zapret_mgr.service_state(zapret_mgr.SERVICE_NAME) == "RUNNING"
+        except Exception:
+            snap["z_service"] = False
+        snap["z_manual"] = self.proc.is_running()
+        snap["z_proc"] = process_running("winws2.exe")
+        snap["z_was"] = bool(snap["z_service"] or snap["z_manual"] or snap["z_proc"])
+        snap["strategy"] = (ui or {}).get("strategy") or self.s.get("strategy") or ""
+        try:
+            snap["ws_connected"] = wiresock.is_connected()
+        except Exception:
+            snap["ws_connected"] = False
+        snap["ws_profile"] = (ui or {}).get("ws_profile") or (self.s.get("warp_profile_name") or "")
+        if snap["ws_connected"]:
+            iface = None
+            if self.s.get("gc_keep_wiresock", True):
+                try:
+                    iface = physical_default_ipv4()
+                except Exception:
+                    iface = None
+            if iface:
+                snap["gc_iface"] = iface
+                log("GoodCheck: WireSock НЕ отключается; curl напрямую через интерфейс " + str(iface))
+            else:
+                try:
+                    wiresock.disconnect()
+                    log("GoodCheck: WireSock отключён на время проверки (curl напрямую, а не через туннель)")
+                except Exception as exc:
+                    log("GoodCheck: не удалось отключить WireSock: %s" % exc)
+        return snap
+
+    def _restore_after_gc(self, snap, log, ui=None):
+        if not self.s.get("mode_restore_after_gc", True):
+            log("GoodCheck: автовосстановление выключено")
+            return
+        if not isinstance(snap, dict) or not snap.get("z_was") and not snap.get("ws_connected"):
+            return
+        log("GoodCheck: восстанавливаю состояние после проверки...")
+        if snap.get("z_service"):
+            try:
+                from .util import run_capture
+                rc, out, err = run_capture(["sc", "start", zapret_mgr.SERVICE_NAME], timeout=30)
+                if rc != 0:
+                    log("zapret: sc start rc=%s, переустанавливаю службу..." % rc)
+                    log(zapret_mgr.install_service(snap.get("strategy") or self.s.get("strategy") or "", self.s))
+                else:
+                    log("zapret: служба снова запущена")
+            except Exception as exc:
+                log("zapret восстановление: %s" % exc)
+        elif snap.get("z_was"):
+            try:
+                if not process_running("winws2.exe"):
+                    name = snap.get("strategy") or (ui or {}).get("strategy") or self.s.get("strategy") or ""
+                    m_start, _m_stop, _m_run = self._combined_callbacks()
+                    m_start(name)
+                    log("zapret: winws2 перезапущен вручную: " + str(name))
+            except Exception as exc:
+                log("zapret восстановление: %s" % exc)
+        if snap.get("ws_connected"):
+            try:
+                self._ensure_wiresock_up(log, snap.get("ws_profile") or None, (ui or {}).get("ws_opts"))
+            except Exception as exc:
+                log("WireSock восстановление: %s" % exc)
+
+    # ---------- GoodCheck tab ----------
+    def _build_goodcheck(self, tabs):
+        f, lay = _scroll_page("GoodCheck", tabs)
+        r = _panel("Параметры проверки DPI-стратегий", f)
+        lay.addWidget(r)
+        g = QGridLayout(r)
+        g.addWidget(QLabel("Движок:"), 0, 0)
+        self.gc_engine_combo = _combo(["zapret2", "winws1", "gdpi", "byedpi"], current=self.s.get("gc_engine") or "zapret2")
+        self.gc_engine_combo.currentTextChanged.connect(lambda _t: self._gc_refresh_files())
+        g.addWidget(self.gc_engine_combo, 0, 1)
+        g.addWidget(QLabel("Файл стратегий:"), 0, 2)
+        self.gc_file_combo = _combo([], editable=False)
+        g.addWidget(self.gc_file_combo, 0, 3, 1, 3)
+        g.addWidget(QLabel("Чеклист:"), 1, 0)
+        self.gc_check_combo = _combo(goodcheck.list_checklists(), current=self.s.get("gc_checklist") or "default - all.txt", editable=True)
+        g.addWidget(self.gc_check_combo, 1, 1, 1, 2)
+        g.addWidget(QLabel("Проходов:"), 1, 3)
+        self.gc_passes_spin = QSpinBox()
+        self.gc_passes_spin.setRange(1, 9)
+        self.gc_passes_spin.setValue(int(self.s.get("gc_passes") or 1))
+        g.addWidget(self.gc_passes_spin, 1, 4)
+        g.addWidget(QLabel("Таймаут curl (сек):"), 2, 0)
+        self.gc_timeout_spin = QSpinBox()
+        self.gc_timeout_spin.setRange(1, 30)
+        self.gc_timeout_spin.setValue(int(self.s.get("gc_timeout") or 2))
+        g.addWidget(self.gc_timeout_spin, 2, 1)
+        self.gc_doh_check = _check("DoH", bool(self.s.get("gc_doh", True)))
+        self.gc_tls12_check = _check("Тест TLS 1.2", bool(self.s.get("gc_tls12_test")))
+        self.gc_skipgcs_check = _check("Пропустить GCS провайдера", bool(self.s.get("gc_skip_gcs")))
+        checks = QWidget()
+        ch = QHBoxLayout(checks)
+        for w in (self.gc_doh_check, self.gc_tls12_check, self.gc_skipgcs_check):
+            ch.addWidget(w)
+        ch.addStretch(1)
+        g.addWidget(checks, 2, 2, 1, 4)
+        g.addWidget(QLabel("Доп. ключи curl:"), 3, 0)
+        self.gc_extra_edit = _line(self.s.get("gc_curl_extra") or "")
+        g.addWidget(self.gc_extra_edit, 3, 1, 1, 5)
+        self.gc_keep_check = _check("Не отключать WireSock", bool(self.s.get("gc_keep_wiresock", True)))
+        g.addWidget(self.gc_keep_check, 4, 1, 1, 5)
+        self.gc_progress = QProgressBar()
+        self.gc_progress.setMaximum(100)
+        lay.addWidget(self.gc_progress)
+        self.gc_status_label = QLabel("Готово к проверке")
+        lay.addWidget(self.gc_status_label)
+        self.btn_gc_run = _btn("Запустить проверку", self._gc_run)
+        self.btn_gc_stop = _btn("Остановить", self._gc_stop)
+        self.btn_gc_stop.setEnabled(False)
+        lay.addWidget(_row([self.btn_gc_run, self.btn_gc_stop, _btn("Применить лучшую (zapret2)", self._gc_apply_best)]))
+        note = QLabel("Проверка останавливает другие обходчики (purge) и гоняет стратегии по очереди. Для zapret2 пустой файл = все general*.bat.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        lay.addStretch(1)
+        self._gc_best = []
+        self._gc_refresh_files()
+
+    def _gc_refresh_files(self):
+        try:
+            engine = self.gc_engine_combo.currentText().strip() or "zapret2"
+        except Exception:
+            engine = "zapret2"
+        try:
+            files = goodcheck.list_strategy_files(engine)
+        except Exception:
+            files = []
+        cur = ""
+        try:
+            cur = self.gc_file_combo.currentText().strip()
+        except Exception:
+            cur = ""
+        self.gc_file_combo.clear()
+        self.gc_file_combo.addItems(files)
+        if engine == "zapret2":
+            if cur in files:
+                self.gc_file_combo.setCurrentText(cur)
+            else:
+                self.gc_file_combo.setCurrentIndex(-1)
+        elif cur not in files:
+            if files:
+                self.gc_file_combo.setCurrentIndex(0)
+
+    def _gc_collect_settings(self):
+        self.s["gc_engine"] = self.gc_engine_combo.currentText()
+        self.s["gc_strategy_file"] = self.gc_file_combo.currentText().strip()
+        self.s["gc_checklist"] = self.gc_check_combo.currentText()
+        try:
+            self.s["gc_passes"] = max(1, int(self.gc_passes_spin.value()))
+        except Exception:
+            self.s["gc_passes"] = 1
+        try:
+            self.s["gc_timeout"] = max(1, int(self.gc_timeout_spin.value()))
+        except Exception:
+            self.s["gc_timeout"] = 2
+        self.s["gc_doh"] = bool(self.gc_doh_check.isChecked())
+        self.s["gc_tls12_test"] = bool(self.gc_tls12_check.isChecked())
+        self.s["gc_skip_gcs"] = bool(self.gc_skipgcs_check.isChecked())
+        self.s["gc_keep_wiresock"] = bool(self.gc_keep_check.isChecked())
+        self.s["gc_curl_extra"] = self.gc_extra_edit.text()
+        settings_mod.save(self.s)
+
+    def _gc_on_progress(self, done, total, text):
+        def upd():
+            if total:
+                self.gc_progress.setMaximum(int(total))
+                self.gc_progress.setValue(int(done))
+            self.gc_status_label.setText("%s (%s/%s)" % (text or "", done, total))
+        QTimer.singleShot(0, upd)
+
+    def _gc_run(self):
+        self._gc_collect_settings()
+        engine = self.gc_engine_combo.currentText().strip()
+        sfile = self.gc_file_combo.currentText().strip()
+        checklist = self.gc_check_combo.currentText().strip()
+        if engine != "zapret2" and not sfile:
+            QMessageBox.warning(self, __app_name__, "Выберите файл стратегий для движка " + engine)
+            return
+        if QMessageBox.question(self, __app_name__, "Запустить GoodCheck? Другие обходчики и службы WinDivert/GoodbyeDPI будут остановлены.", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.btn_gc_run.setEnabled(False)
+        self.btn_gc_stop.setEnabled(True)
+        self.gc_progress.setValue(0)
+        runner = goodcheck.GoodCheckRunner(self.s, self._log, on_progress=self._gc_on_progress)
+        self.gc_runner = runner
+        ui = self._capture_ui_state()
+        def task(log):
+            snap = self._snapshot_before_gc(log, ui)
+            try:
+                res = runner.run(engine, sfile, checklist, direct_interface=snap.get("gc_iface"))
+                try:
+                    self.s["mode_last_check"] = "%s %s: %s/%s" % (engine, sfile or "все", res.get("best_score", "?"), res.get("total_sites", "?"))
+                    settings_mod.save(self.s)
+                except Exception:
+                    pass
+                return res
+            finally:
+                self._restore_after_gc(snap, log, ui)
+        self._run_bg("goodcheck", task)
+
+    def _gc_stop(self):
+        if self.gc_runner is not None:
+            self.gc_runner.stop()
+            self._log("GoodCheck: запрошена остановка...")
+
+    def _gc_apply_best(self):
+        best = getattr(self, "_gc_best", [])
+        if not best:
+            QMessageBox.warning(self, __app_name__, "Сначала запустите проверку GoodCheck для zapret2")
+            return
+        name = best[0]
+        if name.startswith("zapret2:"):
+            name = name.split(":", 1)[1].strip()
+        if not name.endswith(".bat"):
+            QMessageBox.warning(self, __app_name__, "Лучший результат не является general*.bat: " + name)
+            return
+        self.strategy_combo.setCurrentText(name)
+        self.s["strategy"] = name
+        self._save_settings()
+        self._log("Применена лучшая стратегия zapret2: " + name)
+        QMessageBox.information(self, __app_name__, "Выбрана стратегия: " + name + "\nПерезапустите winws2 или переустановите службу.")
+
+    # ---------- Объединённый режим ----------
+    def _combined_collect(self):
+        try:
+            if hasattr(self, "combined_preset_combo"):
+                self.s["combined_preset"] = combined.preset_key_by_label(self.combined_preset_combo.currentText())
+            if hasattr(self, "combined_zapret_mode_combo"):
+                self.s["combined_zapret_mode"] = self.combined_zapret_mode_combo.currentText().strip() or "auto"
+            if hasattr(self, "combined_checklist_combo"):
+                self.s["combined_checklist"] = self.combined_checklist_combo.currentText().strip()
+            if hasattr(self, "combined_timeout_spin"):
+                self.s["combined_probe_timeout"] = max(1, int(self.combined_timeout_spin.value()))
+            settings_mod.save(self.s)
+        except Exception:
+            pass
+
+    def _combined_resolved(self):
+        key = combined.preset_key_by_label(self.combined_preset_combo.currentText()) if hasattr(self, "combined_preset_combo") else (self.s.get("combined_preset") or "auto")
+        override = None
+        try:
+            override = self._ws_dpi_collect()
+        except Exception:
+            override = None
+        return combined.resolve_preset(key, self.s, ws_dpi_override=override)
+
+    def _combined_preview(self):
+        try:
+            txt = combined.describe_resolved(self._combined_resolved())
+        except Exception as exc:
+            txt = "Ошибка пресета: " + str(exc)
+        try:
+            self.combined_preview_label.setText(txt)
+        except Exception:
+            pass
+        return txt
+
+    def _build_combined(self, tabs):
+        f, lay = _scroll_page("Zapret + WireSock", tabs)
+        r1 = _panel("Объединённый DPI-режим (единый запуск)", f)
+        lay.addWidget(r1)
+        l1 = QVBoxLayout(r1)
+        self.combined_preset_combo = _combo([combined.PRESET_LABELS[k] for k in combined.PRESET_ORDER], current=combined.PRESET_LABELS.get(self.s.get("combined_preset") or "auto", combined.PRESET_LABELS["auto"]))
+        self.combined_preset_combo.currentTextChanged.connect(lambda _t: self._combined_preview())
+        self.combined_zapret_mode_combo = _combo(["auto", "manual", "service"], current=self.s.get("combined_zapret_mode") or "auto")
+        l1.addWidget(_row([QLabel("Пресет:"), self.combined_preset_combo, QLabel("Zapret:"), self.combined_zapret_mode_combo]))
+        self.combined_preview_label = QLabel("...")
+        self.combined_preview_label.setWordWrap(True)
+        l1.addWidget(self.combined_preview_label)
+        l1.addWidget(_row([_btn("Старт объединённого режима", self._combined_start), _btn("Стоп объединённого режима", self._combined_stop), _btn("Проверить конфликты", self._combined_check)]))
+        note = QLabel("Порядок запуска: WireSock (DPI + подключение) → endpoint туннеля в исключения Zapret → Zapret. Профиль и сборку DPI берите на вкладке WireSock.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        l1.addWidget(note)
+        r2 = _panel("Совместное прощупывание (probe на клоне)", f)
+        lay.addWidget(r2)
+        l2 = QVBoxLayout(r2)
+        self.combined_axis_combo = _combo(["ws", "zapret"], current="ws")
+        self.combined_checklist_combo = _combo(goodcheck.list_checklists(), current=self.s.get("combined_checklist") or "default - googlevideo and youtube.txt", editable=True)
+        self.combined_timeout_spin = QSpinBox()
+        self.combined_timeout_spin.setRange(1, 20)
+        self.combined_timeout_spin.setValue(int(self.s.get("combined_probe_timeout") or 4))
+        l2.addWidget(_row([QLabel("Ось перебора:"), self.combined_axis_combo, QLabel("Чеклист:"), self.combined_checklist_combo, QLabel("Таймаут:"), self.combined_timeout_spin]))
+        self.btn_combined_probe_stop = _btn("Стоп probe", lambda: self.combined_probe_stop.set())
+        self.btn_combined_probe_stop.setEnabled(False)
+        l2.addWidget(_row([_btn("Probe: WS-DPI × текущая Zapret-стратегия", lambda: self._combined_probe("ws")), _btn("Probe: Zapret-стратегии × текущая WS-DPI", lambda: self._combined_probe("zapret")), self.btn_combined_probe_stop]))
+        self.combined_probe_status_label = QLabel("")
+        l2.addWidget(self.combined_probe_status_label)
+        note2 = QLabel("Probe ставит Zapret+WireSock по очереди на КЛОНЕ профиля (исходный DPI не меняется), в конце удаляет клон и восстанавливает исходное состояние обоих.")
+        note2.setObjectName("muted")
+        note2.setWordWrap(True)
+        l2.addWidget(note2)
+        lay.addStretch(1)
+        self._combined_preview()
+
+    def _combined_check(self):
+        self._combined_collect()
+        resolved = self._combined_resolved()
+        ui = self._capture_ui_state()
+        def task(log):
+            log(combined.describe_resolved(resolved))
+            manual_now = self.proc.is_running()
+            conflicts = combined.check_conflicts(self.s, resolved, ui["ws_profile"], endpoint=None, zapret_manual_running=manual_now)
+            if conflicts:
+                for w in conflicts:
+                    log("ВНИМАНИЕ: " + w)
+            else:
+                log("Конфликтов не найдено")
+            snap = combined.snapshot_state(self.s, ui["ws_profile"], manual_running=lambda: self.proc.is_running())
+            log("Снимок: Zapret was=%s service=%s | WireSock connected=%s active=%s target=%s endpoint=%s" % (snap.get("z_was"), snap.get("z_service_running"), snap.get("ws_connected"), snap.get("ws_active"), snap.get("ws_target"), snap.get("ws_endpoint")))
+            return {"conflicts": conflicts, "resolved": resolved}
+        self._run_bg("combined_check", task)
+
+    def _combined_start(self):
+        self._combined_collect()
+        self._save_settings()
+        try:
+            self._ws_save_opts()
+        except Exception:
+            pass
+        resolved = self._combined_resolved()
+        if QMessageBox.question(self, __app_name__, "Запустить объединённый режим?\n\n" + combined.describe_resolved(resolved) + "\n\nБудут применены WireSock DPI + подключение, затем Zapret. Продолжить?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        ui = self._capture_ui_state()
+        mode = self.s.get("combined_zapret_mode") or "auto"
+        def task(log):
+            m_start, m_stop, m_run = self._combined_callbacks()
+            result = combined.start_combined(log, self.s, resolved, ws_profile=ui["ws_profile"], ws_opts=ui["ws_opts"], zapret_mode=mode, manual_start=m_start, manual_stop=m_stop, manual_running=m_run, ensure_imported=self._ensure_profile_imported)
+            try:
+                self.s["combined_last_result"] = "start zapret=%s ws=%s" % (result.get("zapret"), result.get("ws"))
+                settings_mod.save(self.s)
+            except Exception:
+                pass
+            return self._gather_status(ui["strategy"], ui["ws_profile"])
+        self._run_bg("combined_start", task)
+
+    def _combined_stop(self):
+        if QMessageBox.question(self, __app_name__, "Остановить Zapret и отключить WireSock (объединённый стоп)?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        ui = self._capture_ui_state()
+        def task(log):
+            m_start, m_stop, m_run = self._combined_callbacks()
+            result = combined.stop_combined(log, manual_stop=m_stop, manual_running=m_run)
+            log("Объединённый стоп: %s" % result)
+            return self._gather_status(ui["strategy"], ui["ws_profile"])
+        self._run_bg("combined_stop", task)
+
+    def _combined_probe(self, axis=None):
+        self._combined_collect()
+        prof = self.ws_profile_combo.currentText().strip() if hasattr(self, "ws_profile_combo") else ""
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль WireSock на вкладке WireSock")
+            return
+        axis = axis or (self.combined_axis_combo.currentText().strip() if hasattr(self, "combined_axis_combo") else "ws")
+        if QMessageBox.question(self, __app_name__, "Запустить совместное прощупывание?\n\nОсь: %s\nПрофиль-образец: %s\n\nProbe работает на клоне профиля; исходные Zapret/WireSock будут восстановлены. Продолжить?" % (axis, prof), QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.combined_probe_stop.clear()
+        try:
+            self.btn_combined_probe_stop.setEnabled(True)
+        except Exception:
+            pass
+        try:
+            self.combined_probe_status_label.setText("Выполняется совместное прощупывание...")
+        except Exception:
+            pass
+        checklist = self.s.get("combined_checklist") or "default - googlevideo and youtube.txt"
+        timeout = int(self.s.get("combined_probe_timeout") or 4)
+        resolved = self._combined_resolved()
+        ui_capture = self._capture_ui_state()
+        def task(log):
+            m_start, m_stop, m_run = self._combined_callbacks()
+            if axis == "zapret":
+                cands = combined.candidates_zapret_axis(resolved.get("ws_dpi") or {}, ws_key_label=resolved.get("ws_key") or "current")
+            else:
+                strat = resolved.get("zapret")
+                if strat in ("", "off", None):
+                    strat = self.s.get("strategy") or "general.bat"
+                cands = combined.candidates_ws_axis(strat)
+            log("Совместный probe: кандидатов %d, ось=%s" % (len(cands), axis))
+            results = combined.probe_matrix(log, self.s, prof, cands, checklist_name=checklist, timeout=timeout, manual_start=m_start, manual_stop=m_stop, manual_running=m_run, ensure_imported=self._ensure_profile_imported, stop_check=lambda: self.combined_probe_stop.is_set(), zapret_mode="manual")
+            scored = sorted(((v.get("score", 0), k) for k, v in results.items()), reverse=True)
+            best_label = scored[0][1] if scored else ""
+            log("Совместный probe завершён: %s" % scored)
+            best = results.get(best_label) or {}
+            try:
+                self.s["combined_last_result"] = "probe best=%s score=%s/%s" % (best_label, best.get("score"), best.get("total"))
+                settings_mod.save(self.s)
+            except Exception:
+                pass
+            if best_label and results:
+                log("Лучший кандидат: %s (Zapret=%s, WS-DPI=%s). Применяю его объединённым запуском..." % (best_label, best.get("zapret"), best.get("ws_key")))
+                ui2 = ui_capture
+                applied = {"zapret": best.get("zapret"), "ws_dpi": dict(best.get("ws_dpi") or {}), "ws_key": best.get("ws_key"), "label": best_label}
+                if best.get("kind") == "zapret":
+                    combined.stop_combined(log, manual_stop=m_stop, manual_running=m_run)
+                    m_start(best.get("zapret"))
+                    log("Объединённый probe: Zapret запущен вручную: %s" % best.get("zapret"))
+                else:
+                    combined.start_combined(log, self.s, applied, ws_profile=prof, ws_opts=ui2["ws_opts"], zapret_mode="manual", manual_start=m_start, manual_stop=m_stop, manual_running=m_run, ensure_imported=self._ensure_profile_imported)
+            return {"best": best_label, "results": results}
+        self._run_bg("combined_probe", task)
+
+    # ---------- WireSock tab ----------
+    def _build_wiresock(self, tabs):
+        f, lay = _scroll_page("WireSock + WARP", tabs)
+        top = _panel("WireSock (встроен в KizilBypass)", f)
+        lay.addWidget(top)
+        lt = QVBoxLayout(top)
+        self.ws_profile_combo = _combo([], current=self.s.get("warp_profile_name") or "", editable=True)
+        self.ws_log_combo = _combo(list(wiresock.LOG_LEVELS), current=self.s.get("ws_log_level") or "info")
+        self.ws_lac_check = _check("LAC (-lac)", bool(self.s.get("ws_lac")))
+        self.ws_lock_combo = _combo(["", "enabled", "disabled"], current=self.s.get("ws_network_lock") or "")
+        lt.addWidget(_row([QLabel("Профиль:"), self.ws_profile_combo, _btn("Обновить список", lambda: self._ws_refresh(False)), _btn("Подключить", self._ws_connect), _btn("Отключить", self._ws_disconnect), _btn("Статус", self._ws_status)]))
+        lt.addWidget(_row([QLabel("log-level:"), self.ws_log_combo, self.ws_lac_check, QLabel("network-lock:"), self.ws_lock_combo, _btn("Сброс network-lock", self._ws_reset_lock)]))
+        lt.addWidget(_row([_btn("Импорт .conf", self._ws_import), _btn("Экспорт профиля", self._ws_export), _btn("Удалить профиль", self._ws_delete)]))
+        self.ws_emb_label = QLabel("")
+        lt.addWidget(self.ws_emb_label)
+        lt.addWidget(_row([_btn("Установить службы WireSock", self._ws_install), _btn("Удалить свои службы", self._ws_uninstall), _btn("Проверить встроенный WireSock", self._ws_check_emb), _btn("Использовать внешние службы", self._ws_use_external)]))
+        dpi_box = _panel("WireSock: DPI, виртуальный адаптер, локальный трафик", f)
+        lay.addWidget(dpi_box)
+        self._build_ws_dpi(dpi_box)
+        mask_box = _panel("Маскировка протокола", f)
+        lay.addWidget(mask_box)
+        self._build_ws_mask(mask_box)
+        warp_box = _panel("Генератор WARP для WireSock (.conf)", f)
+        lay.addWidget(warp_box)
+        lw = QVBoxLayout(warp_box)
+        self.warp_name_edit = _line("warp", 180)
+        lw.addWidget(_row([QLabel("Имя конфига:"), self.warp_name_edit, _btn("Сгенерировать WARP .conf", self._warp_generate), _btn("Импортировать в WireSock", self._warp_import), _btn("Подключить сгенерированный", self._warp_connect)]))
+        opt = QGridLayout()
+        self.warp_dns_custom_edit = _line(self.s.get("warp_dns_custom") or "", 180)
+        self.warp_ipv6_check = _check("IPv6", bool(self.s.get("warp_ipv6", True)))
+        self.warp_mtu_edit = _line(str(self.s.get("warp_mtu") or 1280), 70)
+        self.warp_allowed_edit = _line(self.s.get("warp_allowed_ips_custom") or "", 180)
+        self.warp_endpoint_combo = _combo(warp.ENDPOINT_PRESETS, current=self.s.get("warp_endpoint") or "", editable=True)
+        self.warp_ka_on_check = _check("PersistentKeepalive", bool(self.s.get("warp_keepalive_enabled", True)))
+        self.warp_ka_edit = _line(str(self.s.get("warp_keepalive") or 25), 70)
+        self.warp_psk_edit = _line(self.s.get("warp_preshared_key") or "", 180, password=True)
+        dns_keys = ("cloudflare", "cloudflare_v4", "google", "quad9", "adguard", "yandex", "yandex_safe", "yandex_family", "custom", "none")
+        self.warp_dns_combo = _combo([warp.DNS_PRESET_LABELS[k] for k in dns_keys], current=warp.DNS_PRESET_LABELS.get(self.s.get("warp_dns_preset") or "cloudflare", warp.DNS_PRESET_LABELS["cloudflare"]))
+        self.warp_dns_combo.currentTextChanged.connect(lambda _t: self._warp_dns_toggled())
+        self.warp_rout_combo = _combo([warp.ROUTING_LABELS[k] for k in warp.ROUTING_PRESETS], current=warp.ROUTING_LABELS.get(self.s.get("warp_routing") or "all", warp.ROUTING_LABELS["all"]))
+        self.warp_rout_combo.currentTextChanged.connect(lambda _t: self._warp_routing_toggled())
+        self.warp_dpi_combo = _combo([warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns")], current=warp.DPI_PRESET_LABELS.get(self.s.get("warp_dpi_preset") or "off", warp.DPI_PRESET_LABELS["off"]))
+        opt.addWidget(QLabel("DNS:"), 0, 0)
+        opt.addWidget(self.warp_dns_combo, 0, 1)
+        opt.addWidget(self.warp_dns_custom_edit, 0, 2)
+        opt.addWidget(self.warp_ipv6_check, 0, 3)
+        opt.addWidget(QLabel("MTU:"), 0, 4)
+        opt.addWidget(self.warp_mtu_edit, 0, 5)
+        opt.addWidget(QLabel("Маршруты:"), 1, 0)
+        opt.addWidget(self.warp_rout_combo, 1, 1, 1, 2)
+        opt.addWidget(QLabel("Свой AllowedIPs:"), 1, 3)
+        opt.addWidget(self.warp_allowed_edit, 1, 4, 1, 2)
+        opt.addWidget(QLabel("Endpoint:"), 2, 0)
+        opt.addWidget(self.warp_endpoint_combo, 2, 1, 1, 2)
+        hint2 = QLabel("(пусто = engage.cloudflareclient.com:2408)")
+        hint2.setObjectName("muted")
+        opt.addWidget(hint2, 2, 3, 1, 3)
+        opt.addWidget(self.warp_ka_on_check, 3, 0)
+        opt.addWidget(self.warp_ka_edit, 3, 1)
+        opt.addWidget(QLabel("PresharedKey:"), 3, 2)
+        opt.addWidget(self.warp_psk_edit, 3, 3, 1, 3)
+        opt.addWidget(QLabel("DPI:"), 4, 0)
+        opt.addWidget(self.warp_dpi_combo, 4, 1, 1, 2)
+        hint3 = QLabel("маски S/J/H/Id в [Interface]")
+        hint3.setObjectName("muted")
+        opt.addWidget(hint3, 4, 3, 1, 3)
+        lw.addLayout(opt)
+        self.warp_file_edit = _line(self.s.get("warp_last_file") or "")
+        lw.addWidget(_row([QLabel("Файл:"), self.warp_file_edit, _btn("Обзор...", self._warp_browse)]))
+        note = QLabel("Только WireSock (.conf): регистрация устройства в Cloudflare (wgcf) + .conf и .json рядом. Имя профиля WireSock = имя файла без расширения.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lw.addWidget(note)
+        lay.addStretch(1)
+        self._warp_dns_toggled()
+        self._warp_routing_toggled()
+        self._ws_refresh(True)
+        self._ws_emb_refresh()
+
+    def _warp_dns_key(self):
+        cur = self.warp_dns_combo.currentText()
+        for k, v in warp.DNS_PRESET_LABELS.items():
+            if v == cur:
+                return k
+        return "cloudflare"
+
+    def _warp_routing_key(self):
+        cur = self.warp_rout_combo.currentText()
+        for k, v in warp.ROUTING_LABELS.items():
+            if v == cur:
+                return k
+        return "all"
+
+    def _warp_dns_toggled(self):
+        try:
+            self.warp_dns_custom_edit.setEnabled(self._warp_dns_key() == "custom")
+            if self._warp_dns_key() == "cloudflare_v4":
+                self.warp_ipv6_check.setChecked(False)
+        except Exception:
+            pass
+
+    def _warp_routing_toggled(self):
+        try:
+            self.warp_allowed_edit.setEnabled(self._warp_routing_key() == "custom")
+        except Exception:
+            pass
+
+    def _warp_collect_options(self):
+        try:
+            mtu = int((self.warp_mtu_edit.text() or "1280").strip())
+        except Exception:
+            mtu = 1280
+        try:
+            ka = int((self.warp_ka_edit.text() or "25").strip())
+        except Exception:
+            ka = 25
+        opts = {
+            "dns_preset": self._warp_dns_key(),
+            "dns_custom": self.warp_dns_custom_edit.text().strip(),
+            "ipv6": bool(self.warp_ipv6_check.isChecked()),
+            "mtu": mtu,
+            "routing": self._warp_routing_key(),
+            "allowed_ips_custom": self.warp_allowed_edit.text().strip(),
+            "endpoint": self.warp_endpoint_combo.currentText().strip(),
+            "keepalive_enabled": bool(self.warp_ka_on_check.isChecked()),
+            "keepalive": ka,
+            "preshared_key": self.warp_psk_edit.text().strip(),
+            "dpi_preset": self._warp_dpi_key(),
+        }
+        self.s["warp_dns_preset"] = opts["dns_preset"]
+        self.s["warp_dns_custom"] = opts["dns_custom"]
+        self.s["warp_ipv6"] = opts["ipv6"]
+        self.s["warp_mtu"] = opts["mtu"]
+        self.s["warp_routing"] = opts["routing"]
+        self.s["warp_allowed_ips_custom"] = opts["allowed_ips_custom"]
+        self.s["warp_endpoint"] = opts["endpoint"]
+        self.s["warp_keepalive_enabled"] = opts["keepalive_enabled"]
+        self.s["warp_keepalive"] = opts["keepalive"]
+        self.s["warp_preshared_key"] = opts["preshared_key"]
+        self.s["warp_dpi_preset"] = opts["dpi_preset"]
+        settings_mod.save(self.s)
+        return opts
+
+    def _warp_dpi_key(self):
+        cur = self.warp_dpi_combo.currentText()
+        for k, v in warp.DPI_PRESET_LABELS.items():
+            if v == cur:
+                return k
+        return "off"
+
+    def _warp_generate(self):
+        name = (self.warp_name_edit.text().strip() or "warp").replace(" ", "_")
+        out = paths.warp_dir() / (name + ".conf")
+        try:
+            opts = self._warp_collect_options()
+            warp.normalize_options(opts)
+        except warp.WarpError as exc:
+            QMessageBox.warning(self, __app_name__, str(exc))
+            return
+        except Exception as exc:
+            QMessageBox.warning(self, __app_name__, str(exc))
+            return
+        def task(log):
+            meta = warp.generate(out, log=log, opts=opts)
+            return meta
+        self._run_bg("warp_generate", task)
+
+    def _warp_import(self):
+        pth = self.warp_file_edit.text().strip()
+        if not pth or not Path(pth).exists():
+            QMessageBox.warning(self, __app_name__, "Сначала сгенерируйте или выберите .conf")
+            return
+        def task(log):
+            out = wiresock.import_profile(pth)
+            if out:
+                log(out)
+            return wiresock.list_profiles()
+        self._run_bg("ws_import", task)
+
+    def _warp_connect(self):
+        pth = self.warp_file_edit.text().strip()
+        if not pth or not Path(pth).exists():
+            QMessageBox.warning(self, __app_name__, "Сначала сгенерируйте или выберите .conf")
+            return
+        prof = wiresock.profile_name_from_file(pth)
+        self.ws_profile_combo.setCurrentText(prof)
+        try:
+            self._ws_save_opts()
+        except Exception as exc:
+            self._append_log("Ошибка сохранения настроек WireSock: %s" % exc)
+        _opts = self._capture_ui_state()["ws_opts"]
+        def task(log):
+            profs = wiresock.list_profiles()
+            if prof not in profs:
+                log("Профиль отсутствует — импортирую " + pth)
+                out = wiresock.import_profile(pth)
+                if out:
+                    log(out)
+            log("WireSock connect: " + prof)
+            out = wiresock.connect(prof, log_level=_opts.get("log_level"), lac=bool(_opts.get("lac")), network_lock=_opts.get("network_lock"))
+            if out:
+                log(out)
+            log(wiresock.status_text())
+            return prof
+        self._run_bg("ws_connect", task)
+
+    def _warp_browse(self):
+        pth, _f = QFileDialog.getOpenFileName(self, "WARP conf", "", "WireGuard conf (*.conf);;All (*.*)")
+        if pth:
+            self.warp_file_edit.setText(pth)
+            self.s["warp_last_file"] = pth
+            settings_mod.save(self.s)
+
+    def _build_ws_dpi(self, parent):
+        self.ws_dpi_vars = {}
+
+        def dpi_group(title, keys):
+            fr = QWidget()
+            h = QHBoxLayout(fr)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(QLabel(title + ":"))
+            for k in keys:
+                e = _line(str(self.s.get("ws_dpi_" + k.lower()) or ""), 62)
+                h.addWidget(QLabel(k + ":"))
+                h.addWidget(e)
+                self.ws_dpi_vars[k] = e
+            h.addStretch(1)
+            return fr
+
+        lay = QVBoxLayout(parent)
+        lay.setContentsMargins(10, 8, 10, 8)
+        self.ws_dpi_preset_combo = _combo([warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns")], current=warp.DPI_PRESET_LABELS.get(self.s.get("ws_dpi_preset") or "full", warp.DPI_PRESET_LABELS["full"]))
+        lay.addWidget(_row([QLabel("DPI-пресет:"), self.ws_dpi_preset_combo, _btn("Применить к профилю", self._ws_dpi_apply), _btn("Прочитать DPI профиля", self._ws_dpi_read)]))
+        self.ws_probe_status_label = QLabel("")
+        lay.addWidget(self.ws_probe_status_label)
+        lay.addWidget(dpi_group("S", ("S1", "S2", "S3", "S4")))
+        lay.addWidget(dpi_group("J", ("Jc", "Jd", "Jmin", "Jmax")))
+        lay.addWidget(dpi_group("H", ("H1", "H2", "H3", "H4")))
+        self.ws_dpi_timers_edit = _line(self.s.get("ws_dpi_timers") or "")
+        lay.addWidget(_row([QLabel("Таймеры (Key = value):"), self.ws_dpi_timers_edit]))
+        self.ws_svc_vars = {}
+        svc_bool = [
+            ("ws_virtual_adapter", "Виртуальный адаптер (LAC)"),
+            ("ws_bypass_lan", "Локальный трафик мимо VPN (Bypass LAN)"),
+            ("ws_killswitch", "Kill Switch / network-lock"),
+            ("ws_killswitch_preserve", "Kill Switch: сохранять lock"),
+            ("ws_split_global", "Сплит-туннель глобально"),
+            ("ws_split_override", "Переопределять сплит профилем"),
+            ("ws_junk_override", "Переопределять Junk профилем"),
+            ("ws_enable_junk", "Junk-пакеты вкл"),
+            ("ws_tcp_termination", "TCP socket termination"),
+            ("ws_reconnect", "Reconnect при обрыве"),
+            ("ws_autoconnect", "Автоподключение"),
+            ("ws_graceful_shutdown", "Graceful shutdown VPN"),
+        ]
+        bool_grid = QWidget()
+        bg = QGridLayout(bool_grid)
+        bg.setContentsMargins(0, 0, 0, 0)
+        for idx, (key, label) in enumerate(svc_bool):
+            c = _check(label, bool(self.s.get(key, False)))
+            self.ws_svc_vars[key] = c
+            bg.addWidget(c, idx // 3, idx % 3)
+        lay.addWidget(bool_grid)
+        short_row = QWidget()
+        sh = QHBoxLayout(short_row)
+        sh.setContentsMargins(0, 0, 0, 0)
+        for key, label, _w in (("ws_jc", "Jc", 6), ("ws_jd", "Jd", 6), ("ws_jmin", "Jmin", 6), ("ws_jmax", "Jmax", 6), ("ws_connection_timeout", "Таймаут", 6)):
+            e = _line(str(self.s.get(key) if self.s.get(key) is not None else ""), 58)
+            self.ws_svc_vars[key] = e
+            sh.addWidget(QLabel(label + ":"))
+            sh.addWidget(e)
+        sh.addStretch(1)
+        lay.addWidget(short_row)
+        ep = _line(str(self.s.get("ws_endpoint_address") if self.s.get("ws_endpoint_address") is not None else ""))
+        self.ws_svc_vars["ws_endpoint_address"] = ep
+        lay.addWidget(_row([QLabel("Endpoint override:"), ep]))
+        for key, label in (("ws_allowed_ips", "AllowedIPs (служба)"), ("ws_disallowed_ips", "DisallowedIPs"), ("ws_allowed_apps", "AllowedApps"), ("ws_disallowed_apps", "DisallowedApps")):
+            e = _line(self.s.get(key) or "")
+            self.ws_svc_vars[key] = e
+            lay.addWidget(_row([QLabel(label + ":"), e]))
+        self.btn_probe_stop = _btn("Стоп", lambda: self.ws_probe_stop.set())
+        self.btn_probe_stop.setEnabled(False)
+        lay.addWidget(_row([_btn("Прочитать настройки службы", self._ws_svc_read), _btn("Записать + перезапуск служб", self._ws_svc_write), _btn("Прощупать DPI (перебор пресетов)", self._ws_probe), self.btn_probe_stop]))
+        note = QLabel("Прощупывание: пресеты full→masque→basic→light→off по очереди, проверка чеклиста curl'ом. Нужен админ при смене профиля.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+    def _build_ws_mask(self, parent):
+        lay = QVBoxLayout(parent)
+        lay.setContentsMargins(10, 8, 10, 8)
+        note = QLabel("Маскировка протокола скрывает VPN-трафик под обычный UDP-трафик, похожий на браузер (Chrome/Firefox) при использовании QUIC или DNS.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        saved_id = self.s.get("ws_dpi_id") or self.s.get("ws_junk_id") or "vk.ru"
+        saved_ip = self.s.get("ws_dpi_ip") or self.s.get("ws_junk_ip") or "stun"
+        saved_ib = self.s.get("ws_dpi_ib") or self.s.get("ws_junk_ib") or "random"
+        self.mask_id_combo = _combo(list(self.MASK_DOMAINS), current=saved_id, editable=True)
+        self.mask_ip_combo = _combo(list(self.MASK_PROTOCOLS), current=saved_ip, editable=True)
+        self.mask_ib_combo = _combo(list(self.MASK_BROWSERS), current=saved_ib, editable=True)
+        lay.addWidget(_row([QLabel("Id — домен маскировки:"), self.mask_id_combo]))
+        lay.addWidget(_row([QLabel("Ip — протокол маскировки:"), self.mask_ip_combo]))
+        lay.addWidget(_row([QLabel("Ib — браузер для маскировки:"), self.mask_ib_combo]))
+        lay.addWidget(_row([_btn("Применить к профилю", self._ws_mask_apply_profile), _btn("Применить к службе", self._ws_mask_apply_service), _btn("Прочитать из профиля", self._ws_mask_read)]))
+        note2 = QLabel("Значения также пишутся в настройки службы (Id/Ip/Ib) при записи через «Записать + перезапуск служб».")
+        note2.setObjectName("muted")
+        note2.setWordWrap(True)
+        lay.addWidget(note2)
+
+    def _svc_var_get(self, key):
+        v = self.ws_svc_vars.get(key)
+        if v is None:
+            return ""
+        if isinstance(v, QCheckBox):
+            return bool(v.isChecked())
+        return v.text()
+
+    def _svc_var_set(self, key, val):
+        v = self.ws_svc_vars.get(key)
+        if v is None:
+            return
+        if isinstance(v, QCheckBox):
+            v.setChecked(bool(val))
+        else:
+            v.setText(str(val))
+
+    def _ws_mask_collect(self):
+        vals = {
+            "Id": self.mask_id_combo.currentText().strip(),
+            "Ip": self.mask_ip_combo.currentText().strip(),
+            "Ib": self.mask_ib_combo.currentText().strip(),
+        }
+        if vals["Ip"].lower() != "quic":
+            vals["Ib"] = ""
+            self.mask_ib_combo.setCurrentText("")
+        for kk, vv in vals.items():
+            self.s["ws_dpi_" + kk.lower()] = vv
+            self.s["ws_junk_" + kk.lower()] = vv
+            if kk in self.ws_dpi_vars:
+                self.ws_dpi_vars[kk].setText(vv)
+            self._svc_var_set("ws_junk_" + kk.lower(), vv)
+        settings_mod.save(self.s)
+        return vals
+
+    def _ws_mask_read(self):
+        prof = self.ws_profile_combo.currentText().strip()
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль WireSock")
+            return
+        def task(log):
+            if not self._ensure_profile_imported(prof, log):
+                log("Профиль " + prof + " не найден в WireSock и автоимпорт не удался. Нажмите «Импортировать в WireSock» или «Обновить список».")
+                return None
+            dpi = wiresock.get_profile_dpi(prof)
+            log("Маскировка из профиля %s: Id=%s Ip=%s Ib=%s" % (prof, dpi.get("Id", ""), dpi.get("Ip", ""), dpi.get("Ib", "")))
+            for kk in ("Id", "Ip", "Ib"):
+                if dpi.get(kk):
+                    self.s["ws_dpi_" + kk.lower()] = dpi[kk]
+            settings_mod.save(self.s)
+            return dpi
+        self._run_bg("ws_mask_read", task)
+
+    def _ws_mask_apply_profile(self):
+        prof = self.ws_profile_combo.currentText().strip()
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль WireSock")
+            return
+        vals = self._ws_mask_collect()
+        def task(log):
+            if not self._ensure_profile_imported(prof, log):
+                log("Профиль " + prof + " не найден в WireSock и автоимпорт не удался. Нажмите «Импортировать в WireSock» или «Обновить список».")
+                return None
+            wiresock.set_profile_dpi(prof, vals)
+            log("Маскировка применена к профилю %s: %s" % (prof, vals))
+            return vals
+        self._run_bg("ws_mask_profile", task)
+
+    def _ws_mask_apply_service(self):
+        vals = self._ws_mask_collect()
+        if QMessageBox.question(self, __app_name__, "Применить маскировку к службе WireSock и перезапустить службы?\n%s" % vals, QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        def task(log):
+            changed = wiresock.write_service_settings({"Id": vals["Id"], "Ip": vals["Ip"], "Ib": vals["Ib"]}, log=log)
+            log("Маскировка записана в службу, файлов: %s" % changed)
+            wiresock.restart_services(log=log)
+            wiresock.close_external_gui(log=log)
+            return changed
+        self._run_bg("ws_mask_service", task)
+
+    def _ws_dpi_preset_key(self):
+        label = self.ws_dpi_preset_combo.currentText()
+        for k, v in warp.DPI_PRESET_LABELS.items():
+            if v == label:
+                return k
+        return "full"
+
+    def _ws_dpi_collect(self):
+        dpi = {}
+        for k, w in self.ws_dpi_vars.items():
+            v = w.text().strip()
+            if v != "":
+                dpi[k] = v
+        timers = self.ws_dpi_timers_edit.text().strip()
+        if timers:
+            for part in re.split(r"[;\n]", timers):
+                part = part.strip().strip(",")
+                if "=" in part:
+                    kk, _, vv = part.partition("=")
+                    dpi[kk.strip()] = vv.strip()
+        for kk, combo in (("Id", self.mask_id_combo), ("Ip", self.mask_ip_combo), ("Ib", self.mask_ib_combo)):
+            _v = combo.currentText().strip() if hasattr(self, kk.lower() + "_combo") or True else ""
+            if not _v:
+                _v = str(self.s.get("ws_dpi_" + kk.lower()) or "").strip()
+            if _v:
+                dpi.setdefault(kk, _v)
+        if str(dpi.get("Ip") or "").strip().lower() != "quic":
+            dpi.pop("Ib", None)
+        return dpi
+
+    def _ws_dpi_fill(self, dpi):
+        for k, w in self.ws_dpi_vars.items():
+            w.setText(str(dpi.get(k, "")))
+        extra = []
+        for k in ("ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout", "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers", "DisableCookies"):
+            if k in dpi and str(dpi.get(k, "")).strip() != "":
+                extra.append("%s=%s" % (k, dpi[k]))
+        self.ws_dpi_timers_edit.setText("; ".join(extra))
+
+    def _ws_dpi_read(self):
+        prof = self.ws_profile_combo.currentText().strip()
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль WireSock")
+            return
+        def task(log):
+            if not self._ensure_profile_imported(prof, log):
+                log("Профиль " + prof + " не найден в WireSock и автоимпорт не удался. Нажмите «Импортировать в WireSock» или «Обновить список».")
+                return None
+            dpi = wiresock.get_profile_dpi(prof)
+            log("DPI профиля %s: %s" % (prof, dpi))
+            for k, v in dpi.items():
+                self.s["ws_dpi_" + k.lower()] = v
+            settings_mod.save(self.s)
+            return dpi
+        self._run_bg("ws_dpi_read", task)
+
+    def _ws_dpi_apply(self):
+        prof = self.ws_profile_combo.currentText().strip()
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль WireSock")
+            return
+        preset_key = self._ws_dpi_preset_key()
+        dpi = dict(warp.DPI_PRESETS.get(preset_key, {}))
+        dpi.update(self._ws_dpi_collect())
+        self.s["ws_dpi_preset"] = preset_key
+        for k, v in dpi.items():
+            self.s["ws_dpi_" + k.lower()] = v
+        self.s["ws_dpi_timers"] = self.ws_dpi_timers_edit.text().strip()
+        settings_mod.save(self.s)
+        def task(log):
+            if not self._ensure_profile_imported(prof, log):
+                log("Профиль " + prof + " не найден в WireSock и автоимпорт не удался. Нажмите «Импортировать в WireSock» или «Обновить список».")
+                return None
+            wiresock.set_profile_dpi(prof, dpi, replace=True)
+            log("DPI применён к профилю %s (пресет %s)" % (prof, preset_key))
+            return dpi
+        self._run_bg("ws_dpi", task)
+
+    def _ws_svc_read(self):
+        def task(log):
+            vals = wiresock.read_service_settings()
+            log("Настройки службы WireSock: %s" % {k: vals.get(k) for k in ("VirtualAdapterMode", "BypassLanTraffic", "EnableJunkPackets", "Jc", "Jmin", "Jmax", "Id", "Ip", "Ib")})
+            return vals
+        self._run_bg("ws_svc_read", task)
+
+    def _ws_svc_collect(self):
+        out = {}
+        for key, w in self.ws_svc_vars.items():
+            if isinstance(w, QCheckBox):
+                out[key] = bool(w.isChecked())
+            else:
+                out[key] = w.text().strip()
+        self.s.update(out)
+        for kk in ("Id", "Ip", "Ib"):
+            if str(out.get("ws_junk_" + kk.lower()) or "").strip().lower() != "quic" and kk == "Ib":
+                out["ws_junk_ib"] = ""
+        if str(out.get("ws_junk_ip") or "").strip().lower() != "quic":
+            out["ws_junk_ib"] = ""
+            out["ws_dpi_ib"] = ""
+        settings_mod.save(self.s)
+        return out
+
+    def _ws_svc_write(self):
+        values = self._ws_svc_collect()
+        if QMessageBox.question(self, __app_name__, "Записать настройки службы WireSock и перезапустить службы?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        def task(log):
+            changed = wiresock.write_service_settings(values, log=log)
+            log("Настройки службы записаны, файлов: %s" % changed)
+            wiresock.restart_services(log=log)
+            wiresock.close_external_gui(log=log)
+            return changed
+        self._run_bg("ws_svc_write", task)
+
+    def _ws_probe(self):
+        prof = self.ws_profile_combo.currentText().strip()
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль WireSock")
+            return
+        if QMessageBox.question(self, __app_name__, "Прощупать DPI? По очереди применятся пресеты full→masque→basic→light→off, профиль будет подключаться/отключаться. Продолжить?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.ws_probe_stop.clear()
+        try:
+            self.btn_probe_stop.setEnabled(True)
+        except Exception:
+            pass
+        def task(log):
+            results = wiresock.probe_dpi(prof, checklist_name=self.s.get("ws_probe_checklist") or "default - googlevideo and youtube.txt", timeout=int(self.s.get("ws_probe_timeout") or 4), log=log)
+            scored = []
+            for name, res in results.items():
+                ok = sum(1 for c in (res or {}).values() if c != "000")
+                scored.append((ok, name))
+            scored.sort(reverse=True)
+            denom = len(next(iter(results.values())) or {}) if results else 0
+            best = scored[0][1] if scored and scored[0][0] == denom else (scored[0][1] if scored else "off")
+            log("Прощупывание DPI завершено: %s" % scored)
+            try:
+                wiresock.set_profile_dpi(prof, warp.DPI_PRESETS.get(best, {}), replace=True)
+                self.s["ws_dpi_preset"] = best
+                settings_mod.save(self.s)
+                log("Лучший DPI-пресет применён к профилю %s: %s" % (prof, best))
+            except Exception as exc:
+                log("Не удалось применить лучший DPI-пресет %s: %s" % (best, exc))
+            return {"best": best, "results": results}
+        self._run_bg("ws_probe", task)
+
+    def _ws_use_external(self):
+        def task(log):
+            internal, states = wiresock.embedded_status()
+            if internal:
+                log("Встроенные службы активны — внешние не нужны")
+                return internal
+            ext_running, ext_states, ext_cli = wiresock.external_status()
+            log("external_running=%s states=%s cli=%s" % (ext_running, ext_states, ext_cli))
+            if not ext_running:
+                log("Внешние службы WireSock не запущены/не найдены. Запустите WireSock Secure Connect или установите встроенные службы.")
+                return False
+            wiresock.close_external_gui(log=log)
+            log(wiresock.status_text())
+            return True
+        self._run_bg("ws_external", task)
+
+    def _ws_install(self):
+        if not is_admin():
+            if QMessageBox.question(self, __app_name__, "Нужны права администратора для установки служб WireSock. Перезапустить KizilBypass от администратора?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+                if relaunch_admin():
+                    self.close()
+                else:
+                    QMessageBox.critical(self, __app_name__, "Не удалось перезапустить с повышением")
+            return
+        def task(log):
+            wiresock.guard(log=log)
+            msg = wiresock.ensure_embedded(log=log)
+            log(msg)
+            return msg
+        self._run_bg("ws_install", task)
+
+    def _ws_uninstall(self):
+        if not is_admin():
+            QMessageBox.warning(self, __app_name__, "Нужны права администратора")
+            return
+        if QMessageBox.question(self, __app_name__, "Удалить ВСТРОЕННЫЕ службы WireSock KizilBypass? Внешняя установка не трогается.", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        def task(log):
+            wiresock.remove_embedded(log=log)
+            return True
+        self._run_bg("ws_uninstall", task)
+
+    def _ws_check_emb(self):
+        def task(log):
+            internal, states = wiresock.embedded_status()
+            try:
+                ext_running, ext_states, ext_cli = wiresock.external_status()
+            except Exception as exc:
+                ext_running, ext_states, ext_cli = False, {}, None
+                log("external check err: %s" % exc)
+            log("embedded=%s states=%s external=%s ext_states=%s ext_cli=%s cli=%s" % (internal, states, ext_running, ext_states, ext_cli, wiresock.cli_path()))
+            wiresock.close_external_gui(log=log)
+            log(wiresock.status_text())
+            return internal
+        self._run_bg("ws_check", task)
+
+    def _ws_refresh(self, silent=False):
+        def task(log):
+            profs = wiresock.list_profiles()
+            if not silent:
+                log("WireSock профили: " + (", ".join(profs) if profs else "(пусто)"))
+            return profs
+        self._run_bg("ws_list", task)
+
+    def _ws_status(self):
+        def task(log):
+            log(wiresock.status_text())
+            return True
+        self._run_bg("ws_status", task)
+
+    def _ws_connect(self):
+        prof = self.ws_profile_combo.currentText().strip()
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль WireSock")
+            return
+        # Немедленный отклик в лог: раньше до первого log() задача молча висела в
+        # list_profiles()/connect, и выглядело как «кнопка игнорирует нажатие».
+        self._append_log("Подключение WireSock: %s…" % prof)
+        try:
+            self._ws_save_opts()
+        except Exception as exc:
+            self._append_log("Ошибка сохранения настроек WireSock: %s" % exc)
+        _opts = self._capture_ui_state()["ws_opts"]
+        def task(log):
+            log("WireSock connect: " + prof)
+            # Zapret (winws2/WinDivert) конфликтует с WireSock: останавливаем его,
+            # иначе connect висит/падает молча (как после простого теста kind=zapret).
+            try:
+                _m_start, _m_stop, _m_run = self._combined_callbacks()
+                if _m_run():
+                    log("WireSock connect: останавливаю Zapret (winws2), иначе возможен конфликт драйверов…")
+                    _m_stop()
+                    log("WireSock connect: Zapret остановлен")
+            except Exception as exc:
+                log("WireSock connect: не удалось остановить Zapret: %s" % exc)
+            if not self._ensure_profile_imported(prof, log):
+                log("Профиль " + prof + " не найден в WireSock и автоимпорт не удался. Нажмите «Импортировать в WireSock» или «Обновить список».")
+                return None
+            log("WireSock connect: профиль найден, подключаю…")
+            out = wiresock.connect(prof, log_level=_opts.get("log_level"), lac=bool(_opts.get("lac")), network_lock=_opts.get("network_lock"))
+            if out:
+                log(out)
+                try:
+                    log(wiresock.status_text())
+                except Exception as exc:
+                    log("WireSock connect: статус после подключения не получен: %s" % exc)
+                return prof
+            log("WireSock connect: пустой ответ CLI")
+            return None
+        self._run_bg("ws_connect", task)
+
+    def _ws_disconnect(self):
+        self._append_log("Отключение WireSock…")
+        def task(log):
+            log("WireSock disconnect")
+            out = wiresock.disconnect()
+            if out:
+                log(out)
+            try:
+                log(wiresock.status_text())
+            except Exception as exc:
+                log("WireSock disconnect: статус не получен: %s" % exc)
+            return True
+        self._run_bg("ws_disconnect", task)
+
+    def _ws_reset_lock(self):
+        def task(log):
+            out = wiresock.reset_network_lock()
+            if out:
+                log(out)
+            log("network-lock сброшен")
+            return True
+        self._run_bg("ws_reset", task)
+
+    def _ws_import(self):
+        pth, _f = QFileDialog.getOpenFileName(self, "WireSock .conf", "", "WireGuard conf (*.conf);;All (*.*)")
+        if not pth:
+            return
+        def task(log):
+            out = wiresock.import_profile(pth)
+            if out:
+                log(out)
+            profs = wiresock.list_profiles()
+            log("Профиль импортирован: " + wiresock.profile_name_from_file(pth))
+            return profs
+        self._run_bg("ws_import", task)
+
+    def _ws_export(self):
+        prof = self.ws_profile_combo.currentText().strip()
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль")
+            return
+        pth, _f = QFileDialog.getSaveFileName(self, "Экспорт профиля", "", "WireGuard conf (*.conf)")
+        if not pth:
+            return
+        if not pth.lower().endswith(".conf"):
+            pth += ".conf"
+        def task(log):
+            if not self._ensure_profile_imported(prof, log):
+                log("Профиль " + prof + " не найден в WireSock и автоимпорт не удался. Нажмите «Импортировать в WireSock» или «Обновить список».")
+                return None
+            out = wiresock.export_profile(prof, pth)
+            if out:
+                log(out)
+            log("Экспортировано: " + pth)
+            return True
+        self._run_bg("ws_export", task)
+
+    def _ws_delete(self):
+        prof = self.ws_profile_combo.currentText().strip()
+        if not prof:
+            QMessageBox.warning(self, __app_name__, "Выберите профиль")
+            return
+        if QMessageBox.question(self, __app_name__, "Удалить профиль WireSock: " + prof + "?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        def task(log):
+            out = wiresock.delete_profile(prof)
+            if out:
+                log(out)
+            return profs_after_delete(prof)
+        def profs_after_delete(_p):
+            return wiresock.list_profiles()
+        self._run_bg("ws_delete", task)
+
+    # ---------- Диагностика ----------
+    def _build_diag(self, tabs):
+        f, lay = _scroll_page("Диагностика", tabs)
+        lay.addWidget(_row([_btn("Запустить диагностику", lambda: self._diag_run(False)), _btn("Диагностика + исправления", lambda: self._diag_run(True)), _btn("Очистить кэш Discord", self._diag_clear_discord), _btn("Открыть папку логов", lambda: open_path(paths.logs_dir()))]))
+        self.diagtxt = QPlainTextEdit()
+        self.diagtxt.setReadOnly(True)
+        lay.addWidget(self.diagtxt, 1)
+        note = QLabel("Исправления: TCP timestamps, удаление зависшего WinDivert и конфликтующих служб обхода.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+    def _diag_run(self, fix):
+        def task(log):
+            res = diag.run_diagnostics(fix=fix)
+            report = diag.format_report(res)
+            self.signals.diag.emit(report)
+            return report
+        self._run_bg("diag_fix" if fix else "diag", task)
+
+    def _diag_clear_discord(self):
+        def task(log):
+            for m in diag.clear_discord_cache():
+                log(m)
+            return True
+        self._run_bg("discord_cache", task)
+
+    def _set_diag_text(self, text):
+        try:
+            self.diagtxt.setPlainText(text)
+        except Exception:
+            pass
+
+    # ---------- маршрутизация результатов ----------
+    def _sync_from_settings(self):
+        try:
+            self.gc_engine_combo.setCurrentText(self.s.get("gc_engine") or "zapret2")
+        except Exception:
+            pass
+
+    @Slot(str, object)
+    def _on_result_dispatch(self, name, val):
+        self._on_result(name, val)
+
+    @Slot(str, str)
+    def _on_failed_dispatch(self, name, tb):
+        self._append_log("ОШИБКА [%s]:\n%s" % (name, tb))
+        self._on_error(name, tb)
+
+    def _on_result(self, name, val):
+        if name in ("zapret_start", "zapret_install", "zapret_remove"):
+            self._refresh_status()
+        elif name in ("ipset_cycle", "ipset_update"):
+            try:
+                self.ipset_label.setText("IPSet фильтр: " + str(val))
+            except Exception:
+                pass
+        elif name in ("ws_list", "ws_import", "ws_delete"):
+            try:
+                profs = val if isinstance(val, list) else []
+                cur = self.ws_profile_combo.currentText().strip()
+                self.ws_profile_combo.clear()
+                self.ws_profile_combo.addItems(profs)
+                if cur in profs:
+                    self.ws_profile_combo.setCurrentText(cur)
+                elif profs:
+                    self.ws_profile_combo.setCurrentIndex(0)
+            except Exception:
+                pass
+        elif name == "ws_connect":
+            try:
+                if val:
+                    self.ws_profile_combo.setCurrentText(str(val))
+            except Exception:
+                pass
+        elif name == "warp_generate":
+            try:
+                fpath = val.get("file") if isinstance(val, dict) else ""
+                if fpath:
+                    self.warp_file_edit.setText(fpath)
+                    self.s["warp_last_file"] = fpath
+                    self.s["warp_profile_name"] = Path(fpath).stem
+                    settings_mod.save(self.s)
+                    self.ws_profile_combo.setCurrentText(Path(fpath).stem)
+                self._append_log("WARP готов: профиль ещё не импортирован. Кнопки работы с профилем импортируют его автоматически, либо нажмите «Импортировать в WireSock».")
+            except Exception:
+                pass
+        elif name == "goodcheck":
+            try:
+                self.btn_gc_run.setEnabled(True)
+                self.btn_gc_stop.setEnabled(False)
+                self.gc_status_label.setText("Проверка завершена")
+                self._gc_best = (val.get("best") or []) if isinstance(val, dict) else []
+                if val.get("log_path"):
+                    self._append_log("GoodCheck лог: " + str(val["log_path"]))
+            except Exception:
+                pass
+        elif name in ("fake_discord", "fake_game"):
+            self._fake_refresh()
+        elif name in ("ws_install", "ws_uninstall", "ws_check", "ws_external"):
+            self._ws_emb_refresh()
+        elif name in ("ws_dpi_read", "ws_mask_read"):
+            try:
+                if isinstance(val, dict):
+                    self._ws_dpi_fill(val)
+                    for kk, combo in (("Id", self.mask_id_combo), ("Ip", self.mask_ip_combo), ("Ib", self.mask_ib_combo)):
+                        if val.get(kk):
+                            combo.setCurrentText(str(val[kk]))
+            except Exception:
+                pass
+        elif name == "ws_svc_read":
+            try:
+                if isinstance(val, dict):
+                    m = {"VirtualAdapterMode": "ws_virtual_adapter", "BypassLanTraffic": "ws_bypass_lan", "EnableKillSwitch": "ws_killswitch", "KillSwitchPreserveLock": "ws_killswitch_preserve", "EnableSplitTunnelingGlobally": "ws_split_global", "OverrideSplitTunnelingSettings": "ws_split_override", "OverrideJunkPacketsSettings": "ws_junk_override", "EnableJunkPackets": "ws_enable_junk", "TCPSocketTermination": "ws_tcp_termination", "Reconnect": "ws_reconnect", "AutoConnect": "ws_autoconnect", "GracefulShutdownVPN": "ws_graceful_shutdown"}
+                    for sk, lk in m.items():
+                        if lk in self.ws_svc_vars and sk in val:
+                            self._svc_var_set(lk, str(val[sk]).strip().lower() == "true")
+                    for lk in ("ws_jc", "ws_jd", "ws_jmin", "ws_jmax", "ws_junk_id", "ws_junk_ib", "ws_junk_ip", "ws_allowed_ips", "ws_disallowed_ips", "ws_allowed_apps", "ws_disallowed_apps", "ws_endpoint_address", "ws_connection_timeout"):
+                        mp = {"jc": "Jc", "jd": "Jd", "jmin": "Jmin", "jmax": "Jmax", "junk_id": "Id", "junk_ip": "Ip", "junk_ib": "Ib", "allowed_ips": "AllowedIPs", "disallowed_ips": "DisallowedIPs", "allowed_apps": "AllowedApps", "disallowed_apps": "DisallowedApps", "endpoint_address": "EndpointAddress", "connection_timeout": "ConnectionTimeout"}
+                        key = mp.get(lk[3:], lk)
+                        if lk in self.ws_svc_vars and key in val:
+                            self._svc_var_set(lk, str(val[key]))
+                    for kk, combo in (("Id", self.mask_id_combo), ("Ip", self.mask_ip_combo), ("Ib", self.mask_ib_combo)):
+                        if val.get(kk):
+                            combo.setCurrentText(str(val[kk]))
+            except Exception:
+                pass
+        elif name == "ws_probe":
+            try:
+                self.btn_probe_stop.setEnabled(False)
+                self.ws_probe_status_label.setText("Прощупывание DPI завершено")
+            except Exception:
+                pass
+        elif name == "combined_probe":
+            try:
+                self.btn_combined_probe_stop.setEnabled(False)
+                self.combined_probe_status_label.setText("Совместное прощупывание завершено")
+            except Exception:
+                pass
+            self._refresh_status()
+        elif name in ("simple_start", "simple_stop"):
+            try:
+                self.simple_busy = False
+                self._simple_busy_since = 0.0
+                _prof = (val or {}).get("prof") or ""
+                if _prof:
+                    try:
+                        self.s["warp_profile_name"] = _prof
+                    except Exception:
+                        pass
+                    try:
+                        self.ws_profile_combo.setCurrentText(_prof)
+                    except Exception:
+                        pass
+                    try:
+                        settings_mod.save(self.s)
+                    except Exception:
+                        pass
+                res = (val or {}).get("result") or {}
+                if name == "simple_start" and ("error" in str(res.get("ws", "")) or "error" in str(res.get("zapret", ""))):
+                    self.simple_state = "error"
+                    self._simple_set_status("Не удалось включить обход полностью — см. лог")
+                elif name == "simple_stop":
+                    self.simple_state = "off"
+                    self._simple_set_status("Обход выключен")
+                else:
+                    self.simple_state = "on"
+                    _z = (val or {}).get("zapret")
+                    _k = (val or {}).get("ws_key")
+                    _kind = (val or {}).get("kind") or ""
+                    if _z is not None:
+                        self._simple_save_choice(_z, _k if _k is not None else "", _kind)
+                    self._simple_set_status("Обход включён: %s" % combined.describe_resolved(self._simple_resolved_for(_z or "", _k or "")))
+                self._simple_paint()
+            except Exception:
+                pass
+            self._refresh_status()
+        elif name == "simple_probe":
+            try:
+                _prof = (val or {}).get("prof") or ""
+                if _prof:
+                    try:
+                        self.s["warp_profile_name"] = _prof
+                        self.ws_profile_combo.setCurrentText(_prof)
+                        settings_mod.save(self.s)
+                    except Exception:
+                        pass
+                self.simple_busy = False
+                self._simple_busy_since = 0.0
+                try:
+                    self.btn_simple_probe.setText("Проверить способы")
+                except Exception:
+                    pass
+                try:
+                    self.btn_simple_probe_stop.setEnabled(False)
+                except Exception:
+                    pass
+                if isinstance(val, dict) and val.get("best_label"):
+                    # Применяем лучший способ в фоне (как в Tk-версии: apply внутри task).
+                    self._run_bg("simple_apply", lambda log: (self._simple_probe_apply(val, log), None)[1])
+                    self.simple_state = "on"
+                    self._simple_set_status(self._simple_best_text())
+                    _res = val.get("results") or {}
+                    _tot = len(_res)
+                    if _tot:
+                        self._simple_progress_set(_tot, _tot)
+                else:
+                    self.simple_state = "off"
+                    self._simple_set_status("Проверка не дала результата — см. лог")
+                self._simple_paint()
+            except Exception:
+                pass
+            self._refresh_status()
+        elif name in ("combined_status", "mode_start", "mode_stop", "combined_start", "combined_stop", "combined_check"):
+            try:
+                self.combined_status_label.setText(self._format_combined(val))
+            except Exception:
+                pass
+            if name != "combined_status":
+                self._refresh_status()
+        elif name == "header_status":
+            try:
+                if isinstance(val, dict):
+                    self.status_label.setText(self._format_dpi_status(val))
+                    try:
+                        self.combined_status_label.setText(self._format_combined(val))
+                    except Exception:
+                        pass
+                    self._header_ws_connected = bool(val.get("ws_connected"))
+                    self._header_z_running = bool(val.get("z_manual") or val.get("z_proc") or (val.get("z_installed") and val.get("z_state") == "RUNNING"))
+                    self._simple_sync_passive()
+                    self._simple_probe_refresh()
+            except Exception:
+                pass
+
+    def _on_error(self, name, tb):
+        if name == "goodcheck":
+            try:
+                self.btn_gc_run.setEnabled(True)
+                self.btn_gc_stop.setEnabled(False)
+                self.gc_status_label.setText("Проверка завершена")
+            except Exception:
+                pass
+        if name.startswith("diag"):
+            try:
+                self._set_diag_text("Ошибка диагностики:\n" + tb)
+            except Exception:
+                pass
+        if name.startswith("ws_"):
+            try:
+                self._ws_emb_refresh()
+            except Exception:
+                pass
+        if name in ("simple_start", "simple_stop", "simple_probe"):
+            try:
+                self.simple_busy = False
+                self._simple_busy_since = 0.0
+                self.simple_state = "error"
+                self._simple_set_status("Ошибка — см. лог")
+                self._simple_progress_reset()
+                try:
+                    self.btn_simple_probe.setText("Проверить способы")
+                except Exception:
+                    pass
+                self._simple_paint()
+                self.btn_simple_probe_stop.setEnabled(False)
+            except Exception:
+                pass
+        if name == "combined_probe":
+            try:
+                self.btn_combined_probe_stop.setEnabled(False)
+                self.combined_probe_status_label.setText("Ошибка совместного прощупывания")
+            except Exception:
+                pass
+        if name == "ws_probe":
+            try:
+                self.btn_probe_stop.setEnabled(False)
+                self.ws_probe_status_label.setText("Прощупывание DPI завершено")
+            except Exception:
+                pass
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(__app_name__)
+    w = KizilApp()
+    w.show()
+    return app.exec()
