@@ -2,9 +2,9 @@
 
 KizilBypass объединяет в одном приложении для Windows три инструмента обхода DPI и проверки доступности:
 
-- **zapret** — стратегии `winws2` (процессный запуск и служба Windows);
-- **WireSock Secure Connect** — туннели WireGuard/WARP с DPI-маскировкой (AmneziaWG-совместимые маски S/J/H);
-- **GoodCheck** — автоматический перебор стратегий и замер отклика сервисов.
+- **zapret** - стратегии `winws2` (процессный запуск и служба Windows);
+- **WireSock Secure Connect** - туннели WireGuard/WARP с DPI-маскировкой (AmneziaWG-совместимые маски S/J/H);
+- **GoodCheck** - автоматический перебор стратегий и замер отклика сервисов.
 
 Поверх этого лежит собственный код проекта: Qt-интерфейс, менеджеры zapret и WireSock, генератор WARP-конфигов, объединённый запуск Zapret + WireSock, прощупывание (probe) и диагностика.
 
@@ -16,7 +16,7 @@ KizilBypass объединяет в одном приложении для Windo
 
 Открывается при каждом запуске, независимо от сохранённого режима.
 
-- Большой тумблер-росток: семечко в почве в ВЫКЛ, по мере подключения растёт в ананас в ВКЛ (анимация на `QPropertyAnimation`, busy — полуросток, ошибка — увядший росток).
+- Большой тумблер-росток: семечко в почве в ВЫКЛ, по мере подключения растёт в ананас в ВКЛ (анимация на `QPropertyAnimation`, busy - полуросток, ошибка - увядший росток).
 - ВКЛ ставит сохранённый лучший способ. Если проверка ещё не запускалась, берётся текущий: стратегия из настроек + DPI-пресет WireSock.
 - Кнопка «Проверить способы»: простые тесты (быстрый набор, 18 кандидатов, включая Zapret-only) и полные тесты (102 кандидата). Если простые дали ноль откликов, автоматически запускаются полные. По ходу идёт прогресс с процентом и счётчиком.
 - После ставки лучшего способа он сохраняется (`simple_last_*`, `simple_best_*` в настройках) и кнопка «Проверить способы» блокируется, пока VPN включён.
@@ -102,28 +102,28 @@ py -m PyInstaller KizilBypass.spec --noconfirm
 
 ## Сторонние компоненты и авторство
 
-KizilBypass — оболочка и менеджеры вокруг чужих программ. Ниже указано, кто автор каждого компонента и на каких условиях он распространяется. Полные тексты лицензий лежат в `assets/zapret/LICENSE.txt` и `assets/wiresock/license/wiresock_eula.rtf`.
+KizilBypass - оболочка и менеджеры вокруг чужих программ. Ниже указано, кто автор каждого компонента и на каких условиях он распространяется. Полные тексты лицензий лежат в `assets/zapret/LICENSE.txt` и `assets/wiresock/license/wiresock_eula.rtf`.
 
 ### zapret и WinDivert
 
-- **zapret (ядро)** — автор **bol-van**, репозиторий https://github.com/bol-van/zapret . В бандл входит версия zapret **2.0.0** (файл `.service/version.txt`).
-- **zapret-discord-youtube (Flowseal)** — сборка и обвязка стратегий вокруг zapret версии 2. Она поставляет стратегии `general*.bat`, списки, службу и скрипты. Репозиторий: https://github.com/Flowseal/zapret-discord-youtube . Copyright: Flowseal, 2024-2026.
+- **zapret (ядро)** - автор **bol-van**, репозиторий https://github.com/bol-van/zapret . В бандл входит версия zapret **2.0.0** (файл `.service/version.txt`).
+- **zapret-discord-youtube (Flowseal)** - сборка и обвязка стратегий вокруг zapret версии 2. Она поставляет стратегии `general*.bat`, списки, службу и скрипты. Репозиторий: https://github.com/Flowseal/zapret-discord-youtube . Copyright: Flowseal, 2024-2026.
 - Лицензия zapret и сборки Flowseal: **MIT**. Текст: `assets/zapret/LICENSE.txt` (Copyright bol-van 2016-2026, Flowseal 2024-2026).
-- **WinDivert** — автор **Basil Zakharov (basil00)**, https://github.com/basil00/WinDivert . Драйвер и библиотека, через которые winws2 перехватывает трафик. Лицензия на выбор: **LGPLv3 или GPLv2**. В проект включены готовые бинарники WinDivert без изменений.
+- **WinDivert** - автор **Basil Zakharov (basil00)**, https://github.com/basil00/WinDivert . Драйвер и библиотека, через которые winws2 перехватывает трафик. Лицензия на выбор: **LGPLv3 или GPLv2**. В проект включены готовые бинарники WinDivert без изменений.
 
 ### WireSock Secure Connect
 
-- **WireSock Secure Connect** — коммерческий продукт компании **WireSock** (сайт wiresock.com): службы Windows (`WireSockAppService`, `WireSockConnectService`), CLI `wiresock-connect-cli.exe`, адаптер и драйверы. Именно WireSock поднимает туннель и применяет DPI-маски к трафику.
+- **WireSock Secure Connect** - коммерческий продукт компании **WireSock** (сайт wiresock.com): службы Windows (`WireSockAppService`, `WireSockConnectService`), CLI `wiresock-connect-cli.exe`, адаптер и драйверы. Именно WireSock поднимает туннель и применяет DPI-маски к трафику.
 - Условия использования: проприетарная EULA производителя, файл `assets/wiresock/license/wiresock_eula.rtf` в этом репозитории. Исходного кода WireSock у проекта нет; KizilBypass только вызывает его CLI и службы.
 
 ### GoodCheck и входящие в него программы
 
 GoodCheck в бандле поставляет исполняемые файлы и стратегии для перебора. KizilBypass запускает их как внешние процессы и читает результат.
 
-- **ByeDPI / ciadpi** — программа `ciadpi.exe`, стратегия `[Rudimentary]`. Используется как один из движков GoodCheck.
-- **GoodbyeDPI** — программа `goodbyedpi.exe` и набор стратегий GoodbyeDPI в `assets/goodcheck/Strategies/GoodbyeDPI/`.
-- **zapret1 / winws** — старая ветка zapret (`winws.exe`) в `assets/goodcheck/Zapret1/`, используется движком GoodCheck на winws.
-- **curl** — `curl.exe` и `libcurl` в `assets/goodcheck/Curl/`, нужны GoodCheck для замеров.
+- **ByeDPI / ciadpi** - программа `ciadpi.exe`, стратегия `[Rudimentary]`. Используется как один из движков GoodCheck.
+- **GoodbyeDPI** - программа `goodbyedpi.exe` и набор стратегий GoodbyeDPI в `assets/goodcheck/Strategies/GoodbyeDPI/`.
+- **zapret1 / winws** - старая ветка zapret (`winws.exe`) в `assets/goodcheck/Zapret1/`, используется движком GoodCheck на winws.
+- **curl** - `curl.exe` и `libcurl` в `assets/goodcheck/Curl/`, нужны GoodCheck для замеров.
 - У каждой из этих программ своя лицензия производителя. KizilBypass не меняет их бинарники и не выдаёт их за свой код.
 
 ### Cloudflare WARP
@@ -133,9 +133,9 @@ GoodCheck в бандле поставляет исполняемые файлы
 
 ### Библиотеки, на которых собран проект
 
-- **PySide6 / Qt** — основной GUI. Лицензии LGPL/GPL/коммерческая на выбор, см. документацию Qt.
-- **cryptography** — генерация ключей X25519 для WARP.
-- **PyInstaller** — сборка exe (инструмент сборки, в рантайм не входит).
+- **PySide6 / Qt** - основной GUI. Лицензии LGPL/GPL/коммерческая на выбор, см. документацию Qt.
+- **cryptography** - генерация ключей X25519 для WARP.
+- **PyInstaller** - сборка exe (инструмент сборки, в рантайм не входит).
 
 ### Собственный код KizilBypass
 
