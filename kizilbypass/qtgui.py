@@ -33,11 +33,11 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal, Slot, Property
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPen
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSystemTrayIcon, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -588,6 +588,63 @@ class ExclusionsDialog(QDialog):
         return exclusions.join_urls([self.tun_ip_list.item(i).text() for i in range(self.tun_ip_list.count())])
 
 
+class TrayPopup(QWidget):
+    """Маленькое окно статуса по одиночному клику в трее."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
+        self.setWindowTitle("KizilBypass")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(6)
+        self.title_label = QLabel("KizilBypass")
+        f = QFont("Segoe UI", 11)
+        f.setBold(True)
+        self.title_label.setFont(f)
+        lay.addWidget(self.title_label)
+        self.state_label = QLabel("…")
+        self.state_label.setWordWrap(True)
+        lay.addWidget(self.state_label)
+        self.path_label = QLabel("")
+        self.path_label.setWordWrap(True)
+        self.path_label.setObjectName("muted")
+        lay.addWidget(self.path_label)
+        self.setStyleSheet(METALLIC_QSS)
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(380)
+
+    def set_status(self, state_text: str, path_text: str):
+        self.state_label.setText(state_text or "…")
+        self.path_label.setText(path_text or "")
+        self.adjustSize()
+
+    def show_near_tray(self, tray_icon):
+        try:
+            geo = tray_icon.geometry()
+            screen = self.screen() or QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen else geo
+            x = geo.x() + geo.width() - self.width()
+            y = geo.y() - self.height() - 8
+            if y < avail.y():
+                y = geo.y() + geo.height() + 8
+            x = max(avail.x() + 4, min(x, avail.x() + avail.width() - self.width() - 4))
+            y = max(avail.y() + 4, min(y, avail.y() + avail.height() - self.height() - 4))
+            self.move(x, y)
+        except Exception:
+            pass
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def hideEvent(self, event):
+        try:
+            self._hide_timer.stop()
+        except Exception:
+            pass
+        super().hideEvent(event)
+
+
 class KizilApp(QMainWindow):
     MASK_DOMAINS = ("vk.ru", "lenta.ru", "ya.ru", "yandex.ru", "mail.ru", "ok.ru", "google.com", "microsoft.com", "apple.com", "common.dot.dns.yandex.net")
     MASK_PROTOCOLS = ("quic", "dns", "stun", "sip")
@@ -618,7 +675,12 @@ class KizilApp(QMainWindow):
         self.signals.finished.connect(self._on_result_dispatch)
         self.signals.failed.connect(self._on_failed_dispatch)
         self.signals.dotnet_missing.connect(self._on_dotnet_missing)
+        self._quit_requested = False
+        self._tray_single_timer = QTimer(self)
+        self._tray_single_timer.setSingleShot(True)
+        self._tray_single_timer.timeout.connect(self._show_tray_popup)
         self._build()
+        self._setup_tray()
         self._sync_from_settings()
         self._refresh_status()
         self._refresh_combined_status()
@@ -825,7 +887,177 @@ class KizilApp(QMainWindow):
                     log("Проверка обновлений zapret пропущена: %s" % exc)
             self._run_bg("updates", task)
 
+    def _setup_tray(self):
+        self.tray_icon = None
+        self.tray_popup = TrayPopup(self)
+        try:
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                return
+            icon = self.windowIcon()
+            if icon.isNull():
+                png = paths.assets_dir() / "pineapple.png"
+                if png.exists():
+                    icon = QIcon(str(png))
+            self.tray_icon = QSystemTrayIcon(icon, self)
+            self.tray_icon.setToolTip("KizilBypass")
+            menu = QMenu()
+            act_off = menu.addAction("Выключить")
+            act_off.triggered.connect(self._tray_turn_off)
+            act_restart = menu.addAction("Перезапустить конфиг")
+            act_restart.triggered.connect(self._tray_restart_config)
+            menu.addSeparator()
+            act_exit = menu.addAction("Выйти")
+            act_exit.triggered.connect(self._quit_app)
+            self.tray_icon.setContextMenu(menu)
+            self.tray_icon.activated.connect(self._on_tray_activated)
+            self.tray_icon.show()
+        except Exception:
+            pass
+
+    def _on_tray_activated(self, reason):
+        try:
+            if reason == QSystemTrayIcon.Trigger:
+                self._tray_single_timer.start(280)
+            elif reason == QSystemTrayIcon.DoubleClick:
+                self._tray_single_timer.stop()
+                self._hide_tray_popup()
+                self._show_main_window()
+        except Exception:
+            pass
+
+    def _show_main_window(self):
+        try:
+            self._hide_tray_popup()
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+        except Exception:
+            pass
+
+    def _hide_tray_popup(self):
+        try:
+            if getattr(self, "tray_popup", None) is not None:
+                self.tray_popup.hide()
+        except Exception:
+            pass
+
+    def _tray_status_texts(self):
+        st = getattr(self, "_last_header_status", {}) or {}
+        connected = bool(getattr(self, "_header_ws_connected", False) or getattr(self, "simple_state", "off") == "on")
+        z_on = bool(getattr(self, "_header_z_running", False))
+        if getattr(self, "simple_busy", False) or getattr(self, "simple_state", "off") == "busy":
+            state = "… VPN: выполняется операция"
+        elif connected:
+            state = "🟢 VPN включён"
+        else:
+            state = "🔴 VPN выключен"
+        parts = []
+        header = ""
+        try:
+            header = self.status_label.text().strip()
+        except Exception:
+            header = ""
+        if header:
+            parts.append(header)
+        try:
+            label = self.simple_status_label.text().strip()
+        except Exception:
+            label = ""
+        if label and label not in ("ВКЛ", "ВЫКЛ"):
+            parts.append("Активный путь: " + label)
+        zapret_name = (st.get("z_strategy") or "") if isinstance(st, dict) else ""
+        ws_dpi = (st.get("ws_dpi_preset_name") or "") if isinstance(st, dict) else ""
+        active_prof = (st.get("ws_active_profile") or st.get("ws_profile") or "") if isinstance(st, dict) else ""
+        if connected:
+            path_bits = []
+            if zapret_name:
+                path_bits.append("Zapret: " + str(zapret_name))
+            if active_prof:
+                path_bits.append("WireSock: " + str(active_prof))
+            if ws_dpi:
+                path_bits.append("DPI WireSock: " + str(ws_dpi))
+            if path_bits:
+                parts.append("Сейчас: " + " | ".join(path_bits))
+        elif z_on:
+            parts.append("Zapret работает, WireSock туннель выключен")
+        return state, "\n".join([p for p in parts if p])
+
+    def _show_tray_popup(self):
+        try:
+            if getattr(self, "tray_icon", None) is None or getattr(self, "tray_popup", None) is None:
+                return
+            state_text, path_text = self._tray_status_texts()
+            self.tray_popup.set_status(state_text, path_text)
+            self.tray_popup.show_near_tray(self.tray_icon)
+        except Exception:
+            pass
+
+    def _tray_turn_off(self):
+        try:
+            self._tray_single_timer.stop()
+            self._hide_tray_popup()
+            if getattr(self, "simple_busy", False):
+                return
+            if getattr(self, "simple_state", "off") == "on" or getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False):
+                self._simple_stop()
+            elif getattr(self, "geo_proc", None) is not None and self.geo_proc.is_running():
+                self._geo_stop()
+        except Exception:
+            pass
+
+    def _tray_restart_config(self):
+        try:
+            self._tray_single_timer.stop()
+            self._hide_tray_popup()
+            if getattr(self, "simple_busy", False):
+                return
+            was_on = getattr(self, "simple_state", "off") == "on" or getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False)
+            if was_on:
+                self._simple_stop()
+                QTimer.singleShot(2500, self._tray_restart_after_stop)
+                self._simple_set_status("Трей: перезапуск конфига — сначала выключаю обход, потом включу заново")
+            else:
+                self._simple_start()
+        except Exception:
+            pass
+
+    def _tray_restart_after_stop(self):
+        try:
+            if not getattr(self, "simple_busy", False):
+                self._simple_start()
+        except Exception:
+            pass
+
+    def _quit_app(self):
+        self._quit_requested = True
+        try:
+            self._tray_single_timer.stop()
+        except Exception:
+            pass
+        try:
+            self._hide_tray_popup()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "tray_icon", None) is not None:
+                self.tray_icon.hide()
+        except Exception:
+            pass
+        self.close()
+
     def closeEvent(self, ev):
+        if not getattr(self, "_quit_requested", False) and getattr(self, "tray_icon", None) is not None:
+            try:
+                self._hide_tray_popup()
+            except Exception:
+                pass
+            try:
+                self._save_settings()
+            except Exception:
+                pass
+            ev.ignore()
+            self.hide()
+            return
         try:
             if self.gc_runner is not None:
                 self.gc_runner.stop()
@@ -3548,6 +3780,7 @@ class KizilApp(QMainWindow):
         elif name == "header_status":
             try:
                 if isinstance(val, dict):
+                    self._last_header_status = dict(val)
                     self.status_label.setText(self._format_dpi_status(val))
                     try:
                         self.combined_status_label.setText(self._format_combined(val))
