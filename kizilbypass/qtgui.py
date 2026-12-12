@@ -901,7 +901,28 @@ class KizilApp(QMainWindow):
         except Exception:
             pass
 
+    def _startup_admin_hint(self):
+        try:
+            if is_admin():
+                return
+            if self.s.get("admin_startup_hint") is False:
+                return
+            msg = QMessageBox(self)
+            msg.setIcon(QMessageBox.Warning)
+            msg.setWindowTitle(__app_name__)
+            msg.setText("Приложение запущено без прав администратора.")
+            msg.setInformativeText("Для Zapret и WireSock желательно запускать KizilBypass от администратора: иначе Zapret может падать с WinError 740, а проверка способов не сможет подготовить конфиги WireSock. Перезапустить сейчас с правами администратора?")
+            msg.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            msg.setButtonText(QMessageBox.Yes, "Режим админа")
+            msg.setButtonText(QMessageBox.No, "Продолжить без прав")
+            msg.setDefaultButton(QMessageBox.Yes)
+            if msg.exec() == QMessageBox.Yes:
+                self._elevate()
+        except Exception:
+            pass
+
     def _startup_tasks(self):
+        self._startup_admin_hint()
         self._check_dotnet_at_startup()
         if self.s.get("check_updates", True):
             def task(log):
@@ -1127,6 +1148,7 @@ class KizilApp(QMainWindow):
     def _elevate(self):
         try:
             if relaunch_admin():
+                self._quit_requested = True
                 self.close()
         except Exception as exc:
             QMessageBox.critical(self, __app_name__, str(exc))
@@ -1179,6 +1201,28 @@ class KizilApp(QMainWindow):
         if total > 0:
             return "Лучший способ: %s — %d/%d откликов" % (self.s.get("simple_best_label") or "—", score, total)
         return "Способы ещё не проверялись — нажмите «Проверить способы»"
+
+    def _simple_on_text(self, zapret="", ws_key="", kind=""):
+        """Короткий статус под ананасом: без пресета "?" и без списка DPI-ключей WireSock."""
+        try:
+            parts = []
+            z = str(zapret or "").strip()
+            if z and z.lower() not in ("off", "none", "manual", "service"):
+                name = z.replace("\\", "/").split("/")[-1].strip()
+                if name and len(name) <= 48:
+                    parts.append("Zapret: " + name)
+                else:
+                    parts.append("Zapret")
+            elif z and z.lower() in ("manual", "service"):
+                parts.append("Zapret")
+            k = str(ws_key or "").strip()
+            if k and k.lower() not in ("off", "none"):
+                parts.append("WireSock")
+            if parts:
+                return "VPN включён: " + " + ".join(parts)
+        except Exception:
+            pass
+        return "VPN включён"
 
     def _simple_set_status(self, text):
         try:
@@ -1275,7 +1319,7 @@ class KizilApp(QMainWindow):
                 self._sync_off_streak = 0
                 self._simple_paint(animate=True)
                 zapret, ws_key, kind = self._simple_readout()
-                self._simple_set_status("VPN включён: %s" % combined.describe_resolved(self._simple_resolved_for(zapret, ws_key)))
+                self._simple_set_status(self._simple_on_text(zapret, ws_key, kind))
                 return
             if busy:
                 if since and (time.time() - since) >= 90:
@@ -1301,7 +1345,7 @@ class KizilApp(QMainWindow):
                 # росток/ананас показываем сразу в финальном виде.
                 self._simple_paint(animate=False)
                 zapret, ws_key, kind = self._simple_readout()
-                self._simple_set_status("VPN включён: %s" % combined.describe_resolved(self._simple_resolved_for(zapret, ws_key)))
+                self._simple_set_status(self._simple_on_text(zapret, ws_key, kind))
             elif shown_on and not actual_on:
                 self.simple_state = "off"
                 self._simple_paint(animate=False)
@@ -1331,7 +1375,7 @@ class KizilApp(QMainWindow):
         self.simple_state = "busy"
         self._simple_arm_watchdog()
         self._simple_paint()
-        self._simple_set_status("Готовлю WireSock и включаю обход: %s…" % combined.describe_resolved(resolved))
+        self._simple_set_status("Готовлю WireSock и включаю обход…")
         def task(log):
             prof = self._simple_bootstrap_in_task(log)
             log("Самостоятельный режим: профиль для запуска: %s" % prof)
@@ -3736,7 +3780,7 @@ class KizilApp(QMainWindow):
                     _kind = (val or {}).get("kind") or ""
                     if _z is not None:
                         self._simple_save_choice(_z, _k if _k is not None else "", _kind)
-                    self._simple_set_status("Обход включён: %s" % combined.describe_resolved(self._simple_resolved_for(_z or "", _k or "")))
+                    self._simple_set_status(self._simple_on_text(_z or "", _k or "", _kind or ""))
                 self._simple_paint()
             except Exception:
                 pass
