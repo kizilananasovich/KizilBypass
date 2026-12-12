@@ -860,8 +860,8 @@ class KizilApp(QMainWindow):
             state = getattr(self, "simple_state", "off")
             if state == "on":
                 self.power_switch.set_on(True, animate=animate)
-                self.simple_label.setText("🟢")
-                self.simple_power_btn.setText("🔴")
+                self.simple_label.setText("ВКЛ")
+                self.simple_power_btn.setText("ВЫКЛ")
                 self.simple_power_btn.setToolTip("Выключить обход")
                 self.simple_power_btn.setEnabled(True)
             elif state == "busy":
@@ -871,14 +871,14 @@ class KizilApp(QMainWindow):
                 self.simple_power_btn.setEnabled(False)
             elif state == "error":
                 self.power_switch.set_error()
-                self.simple_label.setText("🔴")
-                self.simple_power_btn.setText("🟢")
+                self.simple_label.setText("ОШИБКА")
+                self.simple_power_btn.setText("ВКЛ")
                 self.simple_power_btn.setToolTip("Включить обход")
                 self.simple_power_btn.setEnabled(True)
             else:
                 self.power_switch.set_on(False, animate=animate)
-                self.simple_label.setText("🔴")
-                self.simple_power_btn.setText("🟢")
+                self.simple_label.setText("ВЫКЛ")
+                self.simple_power_btn.setText("ВКЛ")
                 self.simple_power_btn.setToolTip("Включить обход")
                 self.simple_power_btn.setEnabled(True)
             self._simple_probe_refresh()
@@ -1175,7 +1175,7 @@ class KizilApp(QMainWindow):
         col = QVBoxLayout(parent)
         col.setContentsMargins(18, 14, 18, 14)
         col.setSpacing(6)
-        self.simple_label = QLabel("🔴")
+        self.simple_label = QLabel("ВЫКЛ")
         f = QFont("Segoe UI", 20)
         f.setBold(True)
         self.simple_label.setFont(f)
@@ -1412,7 +1412,9 @@ class KizilApp(QMainWindow):
 
     def _format_dpi_status(self, st):
         if not isinstance(st, dict):
-            return "DPI: — | WireSock: —"
+            return "🔴 DPI: — | WireSock: —"
+        z_on = bool(st.get("z_manual") or st.get("z_proc") or (st.get("z_installed") and st.get("z_state") == "RUNNING"))
+        z_icon = "🟢" if z_on else "🔴"
         if st.get("z_error"):
             zdpi = "ошибка"
         elif st.get("z_installed") and st.get("z_state") == "RUNNING":
@@ -1448,7 +1450,9 @@ class KizilApp(QMainWindow):
             ws = "службы работают, туннель выкл"
         else:
             ws = "выкл"
-        return "DPI Zapret: %s | DPI WireSock: %s | WireSock: %s" % (zdpi, wdpi, ws)
+        ws_on = bool(st.get("ws_connected") or st.get("ws_internal"))
+        ws_icon = "🟢" if ws_on else "🔴"
+        return "%s DPI Zapret: %s | DPI WireSock: %s | %s WireSock: %s" % (z_icon, zdpi, wdpi, ws_icon, ws)
 
     def _gather_status(self, strategy="", ws_profile=""):
         st = {}
