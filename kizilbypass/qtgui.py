@@ -639,6 +639,10 @@ class KizilApp(QMainWindow):
                 self.proc.stop()
         except Exception:
             pass
+        try:
+            self.geo_proc.stop()
+        except Exception:
+            pass
         super().closeEvent(ev)
 
     def _refresh_admin_button(self):
@@ -1027,6 +1031,19 @@ class KizilApp(QMainWindow):
         self.power_switch = PowerSwitch()
         self.power_switch.toggled.connect(lambda on: self._toggle_power())
         wh.addWidget(self.power_switch)
+        # Выбор страны гео-выхода рядом с питанием: одна кнопка поверх
+        # уже работающего вкладочного механизма (sing-box SOCKS 2080).
+        _gcodes = list(geoproxy.COUNTRY_LABELS.keys())
+        _gcur = str(self.s.get("geo_country") or "DE").upper()
+        if _gcur not in _gcodes:
+            _gcodes = [_gcur] + _gcodes
+        self.simple_geo_combo = _combo([geoproxy.COUNTRY_LABELS.get(c, c) for c in _gcodes], current=geoproxy.COUNTRY_LABELS.get(_gcur, _gcur))
+        self.simple_geo_combo.setToolTip("Страна выхода для приложений через прокси. После включения заданного прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе сайты и сервисы будут видеть эту страну.")
+        self.simple_geo_combo.currentTextChanged.connect(lambda _t: self._simple_geo_collect())
+        wh.addWidget(self.simple_geo_combo)
+        self.btn_simple_geo = _btn("Регион: RU", self._simple_geo_toggle)
+        self.btn_simple_geo.setToolTip("Включить или выключить гео-прокси выбранной страны. WireSock и Zapret при этом не отключаются.")
+        wh.addWidget(self.btn_simple_geo)
         self.simple_power_btn = _btn("ВКЛ", self._toggle_power)  # дублирующая кнопка скрыта: клик идёт по ростку
         self.simple_power_btn.setVisible(False)
         wh.addWidget(self.simple_power_btn)
@@ -1061,12 +1078,13 @@ class KizilApp(QMainWindow):
         self.btn_simple_probe_stop.setEnabled(False)
         sh.addWidget(self.btn_simple_probe_stop)
         col.addWidget(srow)
-        hint = QLabel("Клик по ростку включает лучший найденный способ обхода (или текущий, если проверка ещё не запускалась): росток вырастет в ананас, когда подключение активно. Простые тесты — быстрый набор; если они ничего не дали, автоматически запустятся полные (все стратегии Zapret). Детали — кнопка «Ручной режим» сверху.")
+        hint = QLabel("Клик по ростку включает лучший найденный способ обхода (или текущий, если проверка ещё не запускалась): росток вырастет в ананас, когда подключение активно. Рядом кнопка региона: выберите страну и включите прокси, затем задайте SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе. Простые тесты — быстрый набор; если они ничего не дали, автоматически запустятся полные (все стратегии Zapret). Детали — кнопка «Ручной режим» сверху.")
         hint.setWordWrap(True)
         hint.setAlignment(Qt.AlignCenter)
         hint.setObjectName("muted")
         col.addWidget(hint)
         col.addStretch(1)
+        self._simple_geo_paint()
 
     # ---------- helpers поверх backend ----------
     def _combined_callbacks(self):
@@ -2721,6 +2739,79 @@ class KizilApp(QMainWindow):
         note.setWordWrap(True)
         lay.addWidget(note)
 
+    # ---------- Гео-выход из простого режима (кнопка рядом с питанием) ----------
+    def _simple_geo_code(self):
+        try:
+            if hasattr(self, "simple_geo_combo"):
+                txt = self.simple_geo_combo.currentText()
+                code = txt.rsplit("(", 1)[-1].rstrip(")").strip().upper()
+                if code:
+                    return code
+        except Exception:
+            pass
+        return str(self.s.get("geo_country") or "DE").upper()
+
+    def _simple_geo_collect(self):
+        try:
+            code = self._simple_geo_code()
+            self.s["geo_country"] = code
+            try:
+                if hasattr(self, "geo_country_combo"):
+                    want = geoproxy.COUNTRY_LABELS.get(code, code)
+                    if self.geo_country_combo.currentText() != want:
+                        self.geo_country_combo.setCurrentText(want)
+            except Exception:
+                pass
+            settings_mod.save(self.s)
+            self._simple_geo_paint()
+        except Exception:
+            pass
+
+    def _simple_geo_paint(self):
+        try:
+            if not hasattr(self, "btn_simple_geo"):
+                return
+            busy = bool(getattr(self, "_geo_busy", False))
+            running = False
+            try:
+                running = bool(self.geo_proc.is_running())
+            except Exception:
+                running = False
+            if busy:
+                self.btn_simple_geo.setText("Регион: подбор...")
+                self.btn_simple_geo.setEnabled(False)
+                self.btn_simple_geo.setToolTip("Подбираю живой узел выбранной страны. Дождитесь конца подбора, повторный запуск сейчас собьёт проверку.")
+            elif running:
+                loc = str(getattr(self.geo_proc, "loc", "") or self.s.get("geo_last_loc") or self._simple_geo_code()).upper()
+                self.btn_simple_geo.setText("Регион: %s вкл" % loc)
+                self.btn_simple_geo.setEnabled(True)
+                self.btn_simple_geo.setToolTip("Гео-прокси включён: выход %s. Нажмите, чтобы выключить. WireSock и Zapret не отключаются. Задайте прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе." % loc)
+            else:
+                self.btn_simple_geo.setText("Регион: %s" % self._simple_geo_code())
+                self.btn_simple_geo.setEnabled(True)
+                self.btn_simple_geo.setToolTip("Включить гео-прокси выбранной страны. WireSock и Zapret при этом не отключаются. После включения задайте прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе.")
+        except Exception:
+            pass
+
+    def _simple_geo_toggle(self):
+        try:
+            if getattr(self, "_geo_busy", False):
+                return
+            if self.geo_proc.is_running():
+                self._geo_stop()
+            else:
+                self._simple_geo_collect()
+                country = self._simple_geo_code()
+                mx = int(self.s.get("geo_max_nodes") or 12)
+                self._geo_busy = True
+                self._simple_geo_paint()
+                self._simple_set_status("Подбираю регион %s..." % country)
+                def task(log):
+                    return self.geo_proc.probe_country(country, log=log, max_nodes=mx)
+                self._run_bg("geo_start", task)
+        except Exception:
+            pass
+
     def _geo_country_code(self):
         try:
             txt = self.geo_country_combo.currentText()
@@ -2736,14 +2827,26 @@ class KizilApp(QMainWindow):
             except Exception:
                 self.s["geo_max_nodes"] = 12
             self.s["geo_socks_enabled"] = bool(self.geo_socks_check.isChecked())
+            try:
+                if hasattr(self, "simple_geo_combo"):
+                    code = str(self.s.get("geo_country") or "DE").upper()
+                    want = geoproxy.COUNTRY_LABELS.get(code, code)
+                    if self.simple_geo_combo.currentText() != want:
+                        self.simple_geo_combo.setCurrentText(want)
+            except Exception:
+                pass
             settings_mod.save(self.s)
         except Exception:
             pass
 
     def _geo_start(self):
+        if getattr(self, "_geo_busy", False):
+            return
         self._geo_collect()
         country = self._geo_country_code()
         mx = int(self.s.get("geo_max_nodes") or 12)
+        self._geo_busy = True
+        self._simple_geo_paint()
         self.geo_status_label.setText("Подбираю узел страны %s..." % country)
         def task(log):
             res = self.geo_proc.probe_country(country, log=log, max_nodes=mx)
@@ -2987,10 +3090,12 @@ class KizilApp(QMainWindow):
             if name != "combined_status":
                 self._refresh_status()
         elif name in ("geo_start", "geo_check", "geo_stop"):
+            self._geo_busy = False
             try:
                 res = val if isinstance(val, dict) else {}
                 if name == "geo_stop":
                     self.geo_status_label.setText("Гео-выход выключен")
+                    self._simple_geo_paint()
                 elif name == "geo_check" and not res.get("running"):
                     self.geo_status_label.setText("Гео-выход не запущен")
                 elif res.get("loc"):
@@ -3001,6 +3106,8 @@ class KizilApp(QMainWindow):
                     except Exception:
                         pass
                     self.geo_status_label.setText("Регион %s включён: выход %s, прокси SOCKS %s, HTTP %s" % (res.get("loc") or "?", res.get("ip") or "?", res.get("socks") or "127.0.0.1:2080", res.get("http") or "127.0.0.1:2081"))
+                    self._simple_set_status("Регион %s включён: прокси SOCKS5 127.0.0.1:2080, HTTP 127.0.0.1:2081. Задайте прокси в браузере или программе." % (res.get("loc") or self._simple_geo_code()))
+                    self._simple_geo_paint()
                 else:
                     self.geo_status_label.setText("Гео-выход: см. лог")
             except Exception:
@@ -3034,8 +3141,11 @@ class KizilApp(QMainWindow):
             except Exception:
                 pass
         if name.startswith("geo_"):
+            self._geo_busy = False
             try:
                 self.geo_status_label.setText("Ошибка гео-выхода - см. лог")
+                self._simple_set_status("Ошибка региона - см. лог")
+                self._simple_geo_paint()
             except Exception:
                 pass
         if name.startswith("ws_"):
