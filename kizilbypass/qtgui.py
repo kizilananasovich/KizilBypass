@@ -1216,6 +1216,51 @@ class KizilApp(QMainWindow):
         except Exception:
             pass
         self.close()
+        self._final_quit()
+
+    def _final_quit(self):
+        try:
+            if getattr(self, "_final_quit_done", False):
+                return
+            self._final_quit_done = True
+        except Exception:
+            pass
+        self._quit_requested = True
+        for _name in ("_tray_single_timer", "_header_timer", "_stop_exit_timer"):
+            try:
+                _obj = getattr(self, _name, None)
+                if _obj is not None:
+                    _obj.stop()
+            except Exception:
+                pass
+        try:
+            if getattr(self, "tray_popup", None) is not None:
+                self.tray_popup.hide()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "tray_icon", None) is not None:
+                self.tray_icon.hide()
+        except Exception:
+            pass
+        try:
+            self._save_settings()
+        except Exception:
+            pass
+        try:
+            app = QApplication.instance()
+            if app is not None:
+                try:
+                    self.pool.clear()
+                except Exception:
+                    pass
+                try:
+                    self.pool.waitForDone(3000)
+                except Exception:
+                    pass
+                app.quit()
+        except Exception:
+            pass
 
     def _quit_app(self):
         self._quit_requested = True
@@ -1233,6 +1278,7 @@ class KizilApp(QMainWindow):
         except Exception:
             pass
         self.close()
+        self._final_quit()
 
     def closeEvent(self, ev):
         if not getattr(self, "_quit_requested", False) and getattr(self, "tray_icon", None) is not None:
@@ -1271,6 +1317,7 @@ class KizilApp(QMainWindow):
         except Exception:
             pass
         super().closeEvent(ev)
+        self._final_quit()
 
     def _refresh_admin_button(self):
         try:
@@ -4104,6 +4151,10 @@ class KizilApp(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(__app_name__)
+    try:
+        app.setQuitOnLastWindowClosed(False)
+    except Exception:
+        pass
     w = KizilApp()
     w.show()
     return app.exec()
