@@ -988,6 +988,8 @@ class KizilApp(QMainWindow):
     def _simple_start(self):
         if self.simple_busy:
             return
+        if not self._require_admin_for_probe("Включение обхода"):
+            return
         ui = self._capture_ui_state()
         zapret, ws_key, kind = self._simple_readout()
         ui_prof = (ui.get("ws_profile") or "").strip()
@@ -1056,8 +1058,28 @@ class KizilApp(QMainWindow):
         except Exception:
             pass
 
+    def _require_admin_for_probe(self, action: str) -> bool:
+        try:
+            if is_admin():
+                return True
+        except Exception:
+            return True
+        msg = "%s требует прав администратора: Zapret без повышения падает с WinError 740, а изоляция WireSock не может записать конфиги. Перезапустите приложение кнопкой «Режим админа» в шапке, затем повторите." % action
+        self._simple_set_status(msg)
+        try:
+            self._append_log(msg)
+        except Exception:
+            pass
+        try:
+            self.btn_admin.setFocus()
+        except Exception:
+            pass
+        return False
+
     def _simple_probe_start(self):
         if self.simple_busy:
+            return
+        if not self._require_admin_for_probe("Проверка способов"):
             return
         if getattr(self, "simple_state", "off") == "on" or getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False):
             self._simple_set_status("VPN включён — сначала выключите его (тумблер или вкладки), затем можно проверять способы")

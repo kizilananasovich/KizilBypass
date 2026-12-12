@@ -304,13 +304,16 @@ def close_external_gui(log=lambda m: None):
 
 def cli_path() -> Path:
     internal, states = embedded_status()
+    ext_running, _states, ext = external_status()
+    # Приоритет у реально запущенных служб. Раньше внутренние бинари
+    # выигрывали даже при внешних RUNNING службах: bundled CLI ходил
+    # в чужие службы и connect падал External component exception.
+    if ext_running and ext is not None:
+        return ext
     if internal:
         p = paths.wiresock_cli()
         if p.exists():
             return p
-    ext_running, _states, ext = external_status()
-    if ext is not None and ext_running:
-        return ext
     p = paths.wiresock_cli()
     if not p.exists() and ext is not None:
         return ext
