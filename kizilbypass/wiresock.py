@@ -32,6 +32,133 @@ class WireSockError(RuntimeError):
     pass
 
 
+class DotNetRuntimeMissingError(WireSockError):
+    """CLI WireSock не запускается: нет нужного .NET runtime на машине.
+
+    Отдельный тип нужен GUI: по нему диалог показывает кнопку установки
+    вместо сырого traceback. Автоматической установки в фоне нет.
+    """
+
+    def __init__(self, message, required="10.0.0", found=None):
+        super().__init__(message)
+        self.required = required
+        self.found = list(found or [])
+        self.download_url = dotnet_download_url(required)
+
+
+def dotnet_download_url(version: str = "10.0.0") -> str:
+    major = str(version or "10.0.0").split(".")[0] or "10"
+    return (
+        "https://dotnet.microsoft.com/download/dotnet/%s"
+        "?os=windows&runtime=desktop&arch=x64" % major
+    )
+
+
+def _parse_version(value) -> tuple:
+    parts = []
+    for chunk in str(value or "").strip().split("."):
+        digits = ""
+        for ch in chunk:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def _runtimeconfig_frameworks(cli_file) -> list:
+    """[(name, version)] из <cli>.runtimeconfig.json рядом с CLI."""
+    try:
+        import json as _json
+        cfg = Path(str(cli_file)).with_suffix(".runtimeconfig.json")
+        if not cfg.exists():
+            cfg = Path(str(cli_file) + ".runtimeconfig.json")
+        if not cfg.exists():
+            return []
+        doc = _json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
+        opts = doc.get("runtimeOptions") or {}
+        out = []
+        for fw in opts.get("frameworks") or []:
+            name = str(fw.get("name") or "").strip()
+            ver = str(fw.get("version") or "").strip()
+            if name and ver:
+                out.append((name, ver))
+        single = opts.get("framework") or {}
+        if single.get("name") and single.get("version"):
+            out.append((str(single.get("name")), str(single.get("version"))))
+        return out
+    except Exception:
+        return []
+
+
+def installed_dotnet_runtimes() -> dict:
+    """{framework_name: [versions]} из dotnet --list-runtimes и shared папок."""
+    out = {}
+    rc, stdout, _err = run_capture(["dotnet", "--list-runtimes"], timeout=20)
+    if rc == 0 and stdout:
+        for line in stdout.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[0].endswith(".App"):
+                out.setdefault(parts[0], [])
+                if parts[1] not in out[parts[0]]:
+                    out[parts[0]].append(parts[1])
+    bases = []
+    roots = [os.environ.get("DOTNET_ROOT") or "", r"C:\Program Files\dotnet"]
+    if os.environ.get("ProgramFiles"):
+        roots.append(os.path.join(os.environ["ProgramFiles"], "dotnet"))
+    for root in roots:
+        if not root:
+            continue
+        shared = Path(root) / "shared"
+        if shared.exists():
+            bases.append(shared)
+    for shared in bases:
+        try:
+            for fw_dir in shared.iterdir():
+                if not fw_dir.is_dir():
+                    continue
+                bucket = out.setdefault(fw_dir.name, [])
+                for ver_dir in fw_dir.iterdir():
+                    if ver_dir.is_dir() and ver_dir.name not in bucket:
+                        bucket.append(ver_dir.name)
+        except Exception:
+            pass
+    for key in out:
+        out[key] = sorted(out[key], key=_parse_version)
+    return out
+
+
+def check_dotnet_runtime(cli_file=None) -> dict:
+    """Проверка обязательных фреймворков CLI. Бросает DotNetRuntimeMissingError.
+
+    CLI без runtimeconfig не проверяем: старый внешний CLI может жить
+    на своей версии runtime, а здесь нужен именно bundled CLI net10.
+    """
+    required = _runtimeconfig_frameworks(cli_file) if cli_file else []
+    if not required:
+        return {"ok": True, "required": [], "found": installed_dotnet_runtimes()}
+    found = installed_dotnet_runtimes()
+    missing = []
+    for name, ver in required:
+        have = found.get(name) or []
+        if not any(_parse_version(v) >= _parse_version(ver) and _parse_version(v)[0] == _parse_version(ver)[0] for v in have):
+            missing.append("%s %s" % (name, ver))
+    if missing:
+        found_text = "; ".join("%s: %s" % (k, ", ".join(v) or "нет") for k, v in sorted(found.items())) or "dotnet не найден"
+        req_text = ", ".join(missing)
+        raise DotNetRuntimeMissingError(
+            "WireSock CLI не запускается: на этом ПК нет нужного .NET runtime (%s). "
+            "Установлено: %s. Установите .NET Desktop Runtime нужной версии с сайта Microsoft, "
+            "затем нажмите «Обновить список» ещё раз." % (req_text, found_text),
+            required=missing[0].rsplit(" ", 1)[-1],
+            found=found.get("Microsoft.NETCore.App") or [],
+        )
+    return {"ok": True, "required": required, "found": found}
+
+
 EXTERNAL_CLI_NAMES = ("wiresock-connect-cli.exe", "WireSockConnectCLI.exe")
 EXTERNAL_GUI_EXE = "WireSockConnect.exe"
 
@@ -186,9 +313,39 @@ def cli_path() -> Path:
     return p
 
 
+def _looks_like_missing_dotnet(text: str) -> bool:
+    low = str(text or "").lower()
+    return (
+        "you must install or update .net" in low
+        or "framework: 'microsoft.netcore.app'" in low
+        or "microsoft.windowsdesktop.app" in low and "version" in low
+        or "framework_version" in low and "netcore" in low
+    )
+
+
+def _raise_cli_error(rc, out, err, cli_file=None):
+    text = (err or out or "WireSock CLI завершился с кодом %s" % rc).strip()
+    if _looks_like_missing_dotnet(text):
+        try:
+            check_dotnet_runtime(cli_file)
+        except DotNetRuntimeMissingError:
+            raise
+        except Exception:
+            pass
+        raise DotNetRuntimeMissingError(
+            "WireSock CLI не запускается: на этом ПК нет нужного .NET runtime. "
+            "Установите .NET Desktop Runtime версии из runtimeconfig CLI с сайта Microsoft, "
+            "затем повторите действие. Исходная ошибка CLI: " + text[:600],
+            required="10.0.0",
+        )
+    raise WireSockError(text[:2000])
+
+
 def _run(args, timeout=60):
     guard()
-    cmd = [str(cli_path())] + [str(a) for a in args]
+    cli = cli_path()
+    check_dotnet_runtime(cli)
+    cmd = [str(cli)] + [str(a) for a in args]
     # CLI — .NET; вывод в cp866/cp1251 в зависимости от консоли.
     # ВАЖНО: connect/disconnect НЕ повторяем при rc!=0. Раньше fallback
     # заново запускал connect ещё на 90 с — задача висела, тумблер оставался
@@ -199,12 +356,12 @@ def _run(args, timeout=60):
     rc, out, err = run_capture(cmd, timeout=timeout, encoding="cp866")
     if rc != 0:
         if args and str(args[0]).lower() in ("connect", "disconnect"):
-            raise WireSockError((err or out or f"WireSock CLI завершился с кодом {rc}").strip()[:2000])
+            _raise_cli_error(rc, out, err, cli)
         # пробуем utf-8 как fallback (только чтение: status/list/export…)
         rc2, out2, err2 = run_capture(cmd, timeout=timeout, encoding="utf-8")
         if rc2 == 0:
             return out2
-        raise WireSockError((err or out or f"WireSock CLI завершился с кодом {rc}").strip()[:2000])
+        _raise_cli_error(rc2, out2, err2, cli)
     return out
 
 

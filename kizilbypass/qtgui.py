@@ -32,8 +32,8 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot, Property
-from PySide6.QtGui import QColor, QFont, QPen
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal, Slot, Property
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -297,6 +297,7 @@ class WorkerSignals(QObject):
     diag = Signal(str)
     finished = Signal(str, object)
     failed = Signal(str, str)
+    dotnet_missing = Signal(str, str, str, str)
 
 
 class TaskWorker(QRunnable):
@@ -319,6 +320,11 @@ class TaskWorker(QRunnable):
             val = self.fn(self._log)
             try:
                 self.signals.finished.emit(self.name, val)
+            except Exception:
+                pass
+        except wiresock.DotNetRuntimeMissingError as exc:
+            try:
+                self.signals.dotnet_missing.emit(self.name, str(exc), getattr(exc, "download_url", "") or "", getattr(exc, "required", "10.0.0") or "10.0.0")
             except Exception:
                 pass
         except Exception:
@@ -511,6 +517,7 @@ class KizilApp(QMainWindow):
         self.signals.diag.connect(self._on_diag_signal)
         self.signals.finished.connect(self._on_result_dispatch)
         self.signals.failed.connect(self._on_failed_dispatch)
+        self.signals.dotnet_missing.connect(self._on_dotnet_missing)
         self._build()
         self._sync_from_settings()
         self._refresh_status()
@@ -692,7 +699,20 @@ class KizilApp(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, __app_name__, str(exc))
 
+    def _check_dotnet_at_startup(self):
+        try:
+            cli = wiresock.cli_path()
+        except Exception:
+            return
+        try:
+            wiresock.check_dotnet_runtime(cli)
+        except wiresock.DotNetRuntimeMissingError as exc:
+            QTimer.singleShot(350, lambda: self._on_dotnet_missing("startup", str(exc), getattr(exc, "download_url", "") or "", getattr(exc, "required", "10.0.0") or "10.0.0"))
+        except Exception:
+            pass
+
     def _startup_tasks(self):
+        self._check_dotnet_at_startup()
         if self.s.get("check_updates", True):
             def task(log):
                 try:
@@ -3118,6 +3138,32 @@ class KizilApp(QMainWindow):
     @Slot(str, object)
     def _on_result_dispatch(self, name, val):
         self._on_result(name, val)
+
+    @Slot(str, str, str, str)
+    def _on_dotnet_missing(self, name, message, url, required):
+        if getattr(self, "_dotnet_dialog_shown", False):
+            self._append_log("WireSock [.NET]: %s" % message)
+            return
+        self._dotnet_dialog_shown = True
+        self._append_log("WireSock [.NET]: %s" % message)
+        try:
+            box = QMessageBox(self)
+            box.setWindowTitle("Нужен .NET Runtime")
+            box.setIcon(QMessageBox.Warning)
+            box.setText(message)
+            box.setInformativeText("WireSock CLI из сборки KizilBypass запускается только с нужной версией .NET Desktop Runtime. Скачайте установщик с сайта Microsoft, установите его (можно без перезагрузки), затем повторите действие в KizilBypass.")
+            btn_open = box.addButton("Скачать .NET", QMessageBox.AcceptRole)
+            box.addButton("Понятно", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is btn_open and url:
+                QDesktopServices.openUrl(QUrl(url))
+        except Exception as exc:
+            try:
+                self._append_log("Открыть страницу .NET не удалось: %s. Ссылка: %s" % (exc, url))
+            except Exception:
+                pass
+        finally:
+            self._dotnet_dialog_shown = False
 
     @Slot(str, str)
     def _on_failed_dispatch(self, name, tb):

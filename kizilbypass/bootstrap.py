@@ -103,6 +103,12 @@ def ensure_wiresock_services(log=lambda m: None):
     подсказкой запустить от администратора.
     """
     try:
+        wiresock.check_dotnet_runtime(wiresock.cli_path())
+    except wiresock.DotNetRuntimeMissingError:
+        raise
+    except Exception:
+        pass
+    try:
         wiresock.guard(log=log)
     except Exception as exc:
         log("Bootstrap: guard: %s" % exc)
