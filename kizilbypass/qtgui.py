@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import __app_name__, __version__, bootstrap, combined, diag, goodcheck, paths, warp, wiresock, zapret_mgr
+from . import __app_name__, __version__, bootstrap, combined, diag, geoproxy, goodcheck, paths, warp, wiresock, zapret_mgr
 from . import settings as settings_mod
 from .util import is_admin, open_path, physical_default_ipv4, process_running, relaunch_admin
 
@@ -414,6 +414,7 @@ class KizilApp(QMainWindow):
         # GC умирал, и воркеры на shutdown ловили "Signal source has been deleted".
         self.signals = WorkerSignals(self)
         self.proc = zapret_mgr.ZapretProcess()
+        self.geo_proc = geoproxy.GeoProxyProcess()
         self.gc_runner = None
         self.ws_probe_stop = threading.Event()
         self.combined_probe_stop = threading.Event()
@@ -542,6 +543,7 @@ class KizilApp(QMainWindow):
         self._build_wiresock(self.tabs)
         self._build_combined(self.tabs)
         self._build_diag(self.tabs)
+        self._build_geoexit(self.tabs)
         log_panel = _panel("Лог", self.manual_frame)
         ll = QVBoxLayout(log_panel)
         self.logtxt = QPlainTextEdit()
@@ -2691,6 +2693,80 @@ class KizilApp(QMainWindow):
         self._run_bg("ws_delete", task)
 
     # ---------- Диагностика ----------
+    def _build_geoexit(self, tabs):
+        f, lay = _scroll_page("Гео-выход", tabs)
+        box = _panel("Автономный регион без VPS (sing-box, публичные подписки)", f)
+        lay.addWidget(box)
+        bl = QVBoxLayout(box)
+        hint = QLabel("WARP страну не меняет: сайты видят RU при любом endpoint. Этот слой поднимает sing-box поверх текущей сети и даёт страневый выход. WireSock и Zapret не отключаются. После включения прокси программно задайте SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в нужном приложении, либо используйте браузер с этими настройками.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        bl.addWidget(hint)
+        countries = list(geoproxy.COUNTRY_LABELS.keys())
+        cur = str(self.s.get("geo_country") or "DE").upper()
+        if cur not in countries:
+            countries = [cur] + countries
+        self.geo_country_combo = _combo([geoproxy.COUNTRY_LABELS.get(c, c) for c in countries], current=geoproxy.COUNTRY_LABELS.get(cur, cur))
+        self.geo_country_combo.currentTextChanged.connect(lambda _t: self._geo_collect())
+        self.geo_max_edit = _line(str(self.s.get("geo_max_nodes") or 12), 70)
+        self.geo_socks_check = _check("Оставлять SOCKS и HTTP прокси", bool(self.s.get("geo_socks_enabled", True)))
+        self.geo_socks_check.toggled.connect(lambda _v: self._geo_collect())
+        bl.addWidget(_row([QLabel("Страна выхода:"), self.geo_country_combo, QLabel("Пробовать узлов:"), self.geo_max_edit]))
+        bl.addWidget(_row([self.geo_socks_check]))
+        self.geo_status_label = QLabel("Гео-выход выключен")
+        bl.addWidget(self.geo_status_label)
+        bl.addWidget(_row([_btn("Подключить регион DE/NL/PL...", lambda: self._geo_start()), _btn("Проверить выход", lambda: self._geo_check()), _btn("Отключить гео-выход", lambda: self._geo_stop())]))
+        note = QLabel("Бесплатные публичные узлы видят трафик. Не используйте для банков, почты и паролей. Для чувствительного трафика нужен свой VPS или платный провайдер. Подписки обновляются каждый час у источника, приложение скачивает свежую при каждом подключении.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+    def _geo_country_code(self):
+        try:
+            txt = self.geo_country_combo.currentText()
+            return txt.rsplit("(", 1)[-1].rstrip(")").strip().upper() or "DE"
+        except Exception:
+            return str(self.s.get("geo_country") or "DE").upper()
+
+    def _geo_collect(self):
+        try:
+            self.s["geo_country"] = self._geo_country_code()
+            try:
+                self.s["geo_max_nodes"] = max(1, min(40, int(self.geo_max_edit.text().strip() or "12")))
+            except Exception:
+                self.s["geo_max_nodes"] = 12
+            self.s["geo_socks_enabled"] = bool(self.geo_socks_check.isChecked())
+            settings_mod.save(self.s)
+        except Exception:
+            pass
+
+    def _geo_start(self):
+        self._geo_collect()
+        country = self._geo_country_code()
+        mx = int(self.s.get("geo_max_nodes") or 12)
+        self.geo_status_label.setText("Подбираю узел страны %s..." % country)
+        def task(log):
+            res = self.geo_proc.probe_country(country, log=log, max_nodes=mx)
+            return res
+        self._run_bg("geo_start", task)
+
+    def _geo_check(self):
+        port = int(getattr(self.geo_proc, "socks_port", 2080) or 2080)
+        def task(log):
+            if not self.geo_proc.is_running():
+                log("Гео-выход: sing-box не запущен")
+                return {"running": False}
+            tr = geoproxy.trace_via_proxy(port)
+            log("Гео-выход: trace loc=%s ip=%s colo=%s" % (tr.get("loc") or "-", tr.get("ip") or "-", tr.get("colo") or "-"))
+            return {"running": True, "loc": tr.get("loc") or "", "ip": tr.get("ip") or "", "colo": tr.get("colo") or ""}
+        self._run_bg("geo_check", task)
+
+    def _geo_stop(self):
+        def task(log):
+            self.geo_proc.stop(log=log)
+            return {"stopped": True}
+        self._run_bg("geo_stop", task)
+
     def _build_diag(self, tabs):
         f, lay = _scroll_page("Диагностика", tabs)
         lay.addWidget(_row([_btn("Запустить диагностику", lambda: self._diag_run(False)), _btn("Диагностика + исправления", lambda: self._diag_run(True)), _btn("Очистить кэш Discord", self._diag_clear_discord), _btn("Открыть папку логов", lambda: open_path(paths.logs_dir()))]))
@@ -2910,6 +2986,25 @@ class KizilApp(QMainWindow):
                 pass
             if name != "combined_status":
                 self._refresh_status()
+        elif name in ("geo_start", "geo_check", "geo_stop"):
+            try:
+                res = val if isinstance(val, dict) else {}
+                if name == "geo_stop":
+                    self.geo_status_label.setText("Гео-выход выключен")
+                elif name == "geo_check" and not res.get("running"):
+                    self.geo_status_label.setText("Гео-выход не запущен")
+                elif res.get("loc"):
+                    self.s["geo_last_loc"] = res.get("loc") or ""
+                    self.s["geo_last_tag"] = res.get("tag") or ""
+                    try:
+                        settings_mod.save(self.s)
+                    except Exception:
+                        pass
+                    self.geo_status_label.setText("Регион %s включён: выход %s, прокси SOCKS %s, HTTP %s" % (res.get("loc") or "?", res.get("ip") or "?", res.get("socks") or "127.0.0.1:2080", res.get("http") or "127.0.0.1:2081"))
+                else:
+                    self.geo_status_label.setText("Гео-выход: см. лог")
+            except Exception:
+                pass
         elif name == "header_status":
             try:
                 if isinstance(val, dict):
@@ -2936,6 +3031,11 @@ class KizilApp(QMainWindow):
         if name.startswith("diag"):
             try:
                 self._set_diag_text("Ошибка диагностики:\n" + tb)
+            except Exception:
+                pass
+        if name.startswith("geo_"):
+            try:
+                self.geo_status_label.setText("Ошибка гео-выхода - см. лог")
             except Exception:
                 pass
         if name.startswith("ws_"):

@@ -16,6 +16,7 @@ settings.json
 # --- Bundled third-party binaries (не в git: скачиваются/распаковываются отдельно) ---
 # WireSock, zapret/winws2, GoodCheck бинари — в assets/, локальные копии рядом.
 assets/wiresock/
+assets/singbox/
 assets/goodcheck/
 assets/zapret/bin/
 wiresock/

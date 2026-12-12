@@ -396,5 +396,11 @@ def logs_dir() -> Path:
     return p
 
 
+def singbox_dir() -> Path:
+    p = work_dir() / "singbox"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def settings_path() -> Path:
     return work_dir() / "settings.json"
