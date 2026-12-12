@@ -305,20 +305,29 @@ class GeoProxyProcess:
         def _run():
             fails = 0
             while not self._watch_stop.is_set():
-                if self._watch_stop.wait(10):
+                if self._watch_stop.wait(15):
                     break
                 if not self.is_running():
                     break
+                adapter = tun_adapter_present(self.tun_interface)
                 tr = {}
                 try:
-                    tr = trace_via_proxy(self.socks_port, timeout=8)
+                    tr = trace_via_proxy(self.socks_port, timeout=12)
                 except Exception:
                     tr = {}
                 loc = (tr.get("loc") or "").upper()
                 want = (self.loc or self.country or "").upper()
-                adapter = tun_adapter_present(self.tun_interface)
-                if loc and (not want or loc == want) and adapter:
+                if adapter and loc and (not want or loc == want):
                     fails = 0
+                    continue
+                if adapter and not loc:
+                    # SOCKS таймаут при живом адаптере не равен смерти TUN.
+                    # sing-box лог показывает живой TUN трафик даже когда
+                    # один узел группы отваливается по dial timeout.
+                    try:
+                        log("Гео-выход TUN watchdog: SOCKS trace недоступен, адаптер жив, TUN не останавливаю loc=%s" % (loc or "-"))
+                    except Exception:
+                        pass
                     continue
                 fails += 1
                 try:
@@ -327,7 +336,7 @@ class GeoProxyProcess:
                     pass
                 if fails >= 3:
                     try:
-                        log("Гео-выход TUN watchdog: останавливаю sing-box, маршруты вернутся WireSock")
+                        log("Гео-выход TUN watchdog: останавливаю sing-box, маршруты вернутся обычному соединению")
                     except Exception:
                         pass
                     self.stop(log=log)

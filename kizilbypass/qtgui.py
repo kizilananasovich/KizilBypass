@@ -3081,6 +3081,7 @@ class KizilApp(QMainWindow):
                 self._geo_busy = True
                 self._simple_geo_paint()
                 self._simple_set_status("Подбираю регион %s..." % country)
+                self._geo_ws_before = self._geo_snapshot_wiresock()
                 def task(log):
                     return self.geo_proc.probe_country(country, log=log, max_nodes=mx, tun=tun, tun_interface=tif, settings=dict(self.s))
                 self._run_bg("geo_start", task)
@@ -3135,6 +3136,7 @@ class KizilApp(QMainWindow):
         tun = self._geo_mode_value("manual") == "tun"
         tif = str(self.s.get("geo_tun_interface") or "KizilTun")
         self._geo_busy = True
+        self._geo_ws_before = self._geo_snapshot_wiresock()
         self._simple_geo_paint()
         self.geo_status_label.setText("Подбираю узел страны %s..." % country)
         def task(log):
@@ -3153,9 +3155,38 @@ class KizilApp(QMainWindow):
             return {"running": True, "loc": tr.get("loc") or "", "ip": tr.get("ip") or "", "colo": tr.get("colo") or ""}
         self._run_bg("geo_check", task)
 
+    def _geo_snapshot_wiresock(self):
+        try:
+            if wiresock.is_connected():
+                prof = wiresock._active_profile_name() or str(self.s.get("warp_profile_name") or "")
+                return {"connected": True, "profile": prof}
+        except Exception:
+            pass
+        return {"connected": False, "profile": str(self.s.get("warp_profile_name") or "")}
+
+    def _geo_restore_wiresock(self, snap, log):
+        try:
+            if not snap or not snap.get("connected"):
+                return
+            prof = str(snap.get("profile") or "").strip()
+            if not prof:
+                return
+            if wiresock.is_connected() and (wiresock._active_profile_name() or "") == prof:
+                log("Гео-выход: WireSock уже подключён (%s) после остановки TUN" % prof)
+                return
+            log("Гео-выход: возвращаю WireSock туннель %s после остановки TUN" % prof)
+            wiresock.guard(log=log)
+            wiresock.connect(prof, log_level="error")
+            time.sleep(2)
+            log("Гео-выход: статус WireSock после восстановления: %s" % wiresock.status_text().replace(chr(13), "").replace(chr(10), " | ")[:300])
+        except Exception as exc:
+            log("Гео-выход: восстановить WireSock не удалось: %s" % str(exc)[:300])
+
     def _geo_stop(self):
+        snap = dict(getattr(self, "_geo_ws_before", {}) or {})
         def task(log):
             self.geo_proc.stop(log=log)
+            self._geo_restore_wiresock(snap, log)
             return {"stopped": True}
         self._run_bg("geo_stop", task)
 
