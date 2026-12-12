@@ -1701,7 +1701,7 @@ class KizilApp(QMainWindow):
             pass
         self._simple_set_status("Проверяю способы обхода…")
         self._simple_progress_reset()
-        checklist = self.s.get("combined_checklist") or "default - googlevideo and youtube.txt"
+        checklist = self.s.get("combined_checklist") or "default - youtube telegram.txt"
         timeout = int(self.s.get("combined_probe_timeout") or 4)
         def task(log):
             prof = self._simple_bootstrap_in_task(log)
@@ -2695,7 +2695,7 @@ class KizilApp(QMainWindow):
         lay.addWidget(r2)
         l2 = QVBoxLayout(r2)
         self.combined_axis_combo = _combo(["ws", "zapret"], current="ws")
-        self.combined_checklist_combo = _combo(goodcheck.list_checklists(), current=self.s.get("combined_checklist") or "default - googlevideo and youtube.txt", editable=True)
+        self.combined_checklist_combo = _combo(goodcheck.list_checklists(), current=self.s.get("combined_checklist") or "default - youtube telegram.txt", editable=True)
         self.combined_timeout_spin = QSpinBox()
         self.combined_timeout_spin.setRange(1, 20)
         self.combined_timeout_spin.setValue(int(self.s.get("combined_probe_timeout") or 4))
@@ -2782,7 +2782,7 @@ class KizilApp(QMainWindow):
             self.combined_probe_status_label.setText("Выполняется совместное прощупывание...")
         except Exception:
             pass
-        checklist = self.s.get("combined_checklist") or "default - googlevideo and youtube.txt"
+        checklist = self.s.get("combined_checklist") or "default - youtube telegram.txt"
         timeout = int(self.s.get("combined_probe_timeout") or 4)
         resolved = self._combined_resolved()
         ui_capture = self._capture_ui_state()
@@ -3343,7 +3343,7 @@ class KizilApp(QMainWindow):
         except Exception:
             pass
         def task(log):
-            results = wiresock.probe_dpi(prof, checklist_name=self.s.get("ws_probe_checklist") or "default - googlevideo and youtube.txt", timeout=int(self.s.get("ws_probe_timeout") or 4), log=log)
+            results = wiresock.probe_dpi(prof, checklist_name=self.s.get("ws_probe_checklist") or "default - youtube telegram.txt", timeout=int(self.s.get("ws_probe_timeout") or 4), log=log)
             scored = []
             for name, res in results.items():
                 ok = sum(1 for c in (res or {}).values() if c != "000")

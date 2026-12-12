@@ -1201,8 +1201,8 @@ def probe_external_ip(curl_path, timeout=8):
 
 
 # ---------- Прощупывание DPI (перебор пресетов + GoodCheck Checker) ----------
-def probe_dpi(profile, checklist_name="default - googlevideo and youtube.txt",
-                timeout=4, presets=None, log=lambda m: None, url_limit=25):
+def probe_dpi(profile, checklist_name="default - youtube telegram.txt",
+                timeout=4, presets=None, log=lambda m: None, url_limit=40):
     """Перебирает DPI-пресеты: применяет -> connect -> curl-проверка -> disconnect.
 
     Возвращает {preset: {url: code}}, лучший пресет последним не применяется
@@ -1213,8 +1213,10 @@ def probe_dpi(profile, checklist_name="default - googlevideo and youtube.txt",
     cl = gc / "CheckLists" / checklist_name if checklist_name else None
     urls = goodcheck.parse_checklist(cl) if cl and cl.exists() else []
     if not urls:
-        urls = ["https://www.youtube.com", "https://discord.com", "https://www.google.com",
+        urls = ["https://telegram.org", "https://web.telegram.org", "https://t.me",
+                "https://www.youtube.com", "https://discord.com", "https://www.google.com",
                 "https://youtu.be", "https://www.cloudflare.com"]
+    urls = urls[:max(1, int(url_limit or 40))]
     urls = urls[:max(1, int(url_limit or 25))]
     order = list(presets) if presets else list(_warp.DPI_PROBE_ORDER)
     try:

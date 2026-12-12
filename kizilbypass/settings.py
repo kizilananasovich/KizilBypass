@@ -31,8 +31,9 @@ DEFAULTS = {
     "mode_last_check": "",
     "combined_preset": "auto",
     "combined_zapret_mode": "auto",
-    "combined_checklist": "default - googlevideo and youtube.txt",
+    "combined_checklist": "default - youtube telegram.txt",
     "combined_probe_timeout": 4,
+    "probe_url_limit": 40,
     "combined_last_result": "",
     "ui_mode": "simple",
     "simple_last_zapret": "",
@@ -79,7 +80,7 @@ DEFAULTS = {
     "ws_dpi_rekeytimeout": "", "ws_dpi_rejectaftertime": "",
     "ws_dpi_keepalivetimeout": "", "ws_dpi_maxhandshakeattempts": "",
     "ws_dpi_randomtrailers": "", "ws_dpi_disablecookies": "",
-    "ws_probe_checklist": "default - googlevideo and youtube.txt",
+    "ws_probe_checklist": "default - youtube telegram.txt",
     "ws_probe_timeout": 4,
     "ws_virtual_adapter": False,
     "ws_bypass_lan": True,
@@ -109,6 +110,8 @@ DEFAULTS = {
 }
 
 
+_OLD_PROBE_CHECKLIST = "default - googlevideo and youtube.txt"
+
 def load() -> dict:
     p = paths.settings_path()
     data = dict(DEFAULTS)
@@ -119,6 +122,11 @@ def load() -> dict:
                 data.update(raw)
         except Exception:
             pass
+    # Миграция старых сохранённых настроек: probe по умолчанию теперь
+    # проверяет YouTube/Google Video + Telegram, а не только YouTube.
+    for _key in ("combined_checklist", "ws_probe_checklist"):
+        if str(data.get(_key) or "") == _OLD_PROBE_CHECKLIST:
+            data[_key] = DEFAULTS.get(_key) or "default - youtube telegram.txt"
     return data
 
 

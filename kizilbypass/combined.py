@@ -743,8 +743,8 @@ def _make_clone(profile, log):
 
 
 def probe_matrix(log, settings, ws_profile, candidates,
-                 checklist_name="default - googlevideo and youtube.txt",
-                 timeout=4, url_limit=25, manual_start=None, manual_stop=None,
+                 checklist_name="default - youtube telegram.txt",
+                 timeout=4, url_limit=40, manual_start=None, manual_stop=None,
                  manual_running=None, ensure_imported=None, stop_check=None,
                  zapret_mode="manual", on_progress=None):
     """Перебор кандидатов {:label,:zapret,:ws_dpi,:ws_key} на КЛОНЕ профиля.
@@ -761,8 +761,15 @@ def probe_matrix(log, settings, ws_profile, candidates,
     cl = gc / "CheckLists" / checklist_name if checklist_name else None
     urls = goodcheck.parse_checklist(cl) if cl and cl.exists() else []
     if not urls:
-        urls = ["https://www.youtube.com", "https://discord.com", "https://www.google.com",
+        urls = ["https://telegram.org", "https://web.telegram.org", "https://t.me",
+                "https://www.youtube.com", "https://discord.com", "https://www.google.com",
                 "https://youtu.be", "https://www.cloudflare.com"]
+    _lim = url_limit
+    try:
+        _lim = int((settings or {}).get("probe_url_limit") or _lim or 40)
+    except Exception:
+        _lim = 40
+    urls = urls[:max(1, int(_lim or 40))]
     urls = urls[:max(1, int(url_limit or 25))]
     snap = snapshot_state(settings or {}, prof, manual_running=manual_running)
     log("Объединённый probe: снимок состояния: %s" % {k: snap.get(k) for k in ("z_was", "z_service_running", "ws_connected", "ws_active", "ws_target")})
