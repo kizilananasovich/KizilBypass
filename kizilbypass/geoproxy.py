@@ -120,7 +120,7 @@ def _clean_outbounds(outbounds) -> list:
     return out
 
 
-def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = False, tun_interface: str = "KizilTun", extra_outbounds=None) -> dict:
+def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = False, tun_interface: str = "KizilTun", extra_outbounds=None, excl_rules=None) -> dict:
     """SOCKS конфиг или безопасный TUN конфиг.
 
     tun=False: один outbound + локальные SOCKS5 и HTTP inbound.
@@ -168,6 +168,13 @@ def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = Fa
         "stack": "mixed",
     })
     direct = {"type": "direct", "tag": "direct"}
+    rules = []
+    # Исключения пользователя идут первыми: сайт или процесс выходит напрямую.
+    for rule in (excl_rules or []):
+        if isinstance(rule, dict) and rule.get("outbound") == "direct":
+            rules.append(copy.deepcopy(rule))
+    rules.append({"ip_is_private": True, "outbound": "direct"})
+    rules.append({"inbound": ["geo-tun"], "action": "sniff"})
     return {
         "log": {"level": "error"},
         "inbounds": inbounds,
@@ -175,10 +182,7 @@ def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = Fa
         "route": {
             "auto_detect_interface": True,
             "final": "geo-auto",
-            "rules": [
-                {"ip_is_private": True, "outbound": "direct"},
-                {"inbound": ["geo-tun"], "action": "sniff"},
-            ],
+            "rules": rules,
         },
     }
 
@@ -345,11 +349,11 @@ class GeoProxyProcess:
                 pass
         self._watch_thread = None
 
-    def _spawn(self, outbound: dict, country: str, socks_port: int, http_port: int, log, tun: bool = False, tun_interface: str = "KizilTun", extra_outbounds=None):
+    def _spawn(self, outbound: dict, country: str, socks_port: int, http_port: int, log, tun: bool = False, tun_interface: str = "KizilTun", extra_outbounds=None, excl_rules=None):
         exe = singbox_exe()
         if not exe.exists():
             raise RuntimeError("sing-box.exe не найден: %s" % exe)
-        cfg = build_config(outbound, socks_port, http_port, tun=tun, tun_interface=tun_interface, extra_outbounds=extra_outbounds)
+        cfg = build_config(outbound, socks_port, http_port, tun=tun, tun_interface=tun_interface, extra_outbounds=extra_outbounds, excl_rules=excl_rules if tun else None)
         if tun:
             cfg["log"] = {"level": "info", "output": str(geo_dir() / "sing-box.log"), "timestamp": True}
         geo_dir()
@@ -373,7 +377,7 @@ class GeoProxyProcess:
         time.sleep(1.2)
         return self.proc.poll() is None
 
-    def probe_country(self, country: str, log=lambda m: None, max_nodes: int = 12, want_loc=None, tun: bool = False, tun_interface: str = "KizilTun"):
+    def probe_country(self, country: str, log=lambda m: None, max_nodes: int = 12, want_loc=None, tun: bool = False, tun_interface: str = "KizilTun", settings=None):
         """Найти живые узлы страны.
 
         socks режим: первый живой узел страны остаётся локальным прокси.
@@ -422,13 +426,20 @@ class GeoProxyProcess:
             raise RuntimeError("Гео-выход %s TUN: за %d узлов живой страны %s не нашлось" % (code, tried, want))
         first_ob, first_tr = found[0]
         extra = [ob for ob, _tr in found[1:]]
+        try:
+            from . import exclusions as _excl
+            excl_rules = _excl.singbox_rules(settings or {})
+        except Exception:
+            excl_rules = []
+        if excl_rules:
+            log("Гео-выход %s TUN: правил исключений %d" % (code, len(excl_rules)))
         log("Гео-выход %s TUN: запускаю TUN на группе из %d узлов" % (code, len(found)))
         self.stop(log=log)
         tun_ok = False
         last_tail = ""
         for attempt in range(1, 4):
             try:
-                ok = self._spawn(first_ob, code, socks_port, http_port, log, tun=True, tun_interface=tun_interface, extra_outbounds=extra)
+                ok = self._spawn(first_ob, code, socks_port, http_port, log, tun=True, tun_interface=tun_interface, extra_outbounds=extra, excl_rules=excl_rules)
             except Exception as exc:
                 ok = False
                 last_tail = str(exc)

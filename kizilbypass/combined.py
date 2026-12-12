@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import goodcheck, warp, wiresock, zapret_mgr
+from . import exclusions, goodcheck, warp, wiresock, zapret_mgr
 from .util import is_admin, process_running, run_capture
 
 # zapret: "" = не трогать, "off" = остановить, "__strategy__" = из настроек,
@@ -297,6 +297,12 @@ def start_combined(log, settings, resolved, ws_profile="", ws_opts=None,
         log("ВНИМАНИЕ (объединённый режим): " + w)
     result = {"conflicts": conflicts}
     log("Объединённый запуск: %s (Zapret mode=%s)" % (describe_resolved(resolved), zapret_mode or "auto"))
+    try:
+        excl = exclusions.apply_to_zapret(settings or {}, log=log)
+        result["exclusions"] = excl
+    except Exception as exc:
+        log("Объединённый режим: исключения Zapret: %s" % exc)
+        result["exclusions"] = {"error": str(exc)[:200]}
     # 1) WireSock
     try:
         result["ws"] = _start_wiresock(log, prof, resolved.get("ws_dpi"),

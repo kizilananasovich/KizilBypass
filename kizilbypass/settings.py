@@ -46,6 +46,8 @@ DEFAULTS = {
     "geo_max_nodes": 12,
     "geo_last_tag": "",
     "geo_last_loc": "",
+    "excl_urls": "",
+    "excl_apps": "",
     "ws_log_level": "info",
     "ws_lac": False,
     "ws_network_lock": "",

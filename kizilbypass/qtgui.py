@@ -35,13 +35,13 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot, Property
 from PySide6.QtGui import QColor, QFont, QPen
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
-from . import __app_name__, __version__, bootstrap, combined, diag, geoproxy, goodcheck, paths, warp, wiresock, zapret_mgr
+from . import __app_name__, __version__, bootstrap, combined, diag, exclusions, geoproxy, goodcheck, paths, warp, wiresock, zapret_mgr
 from . import settings as settings_mod
 from .util import is_admin, open_path, physical_default_ipv4, process_running, relaunch_admin
 
@@ -399,6 +399,87 @@ def _check(text, checked=False):
     c = QCheckBox(text)
     c.setChecked(bool(checked))
     return c
+
+
+class ExclusionsDialog(QDialog):
+    """Окно исключений KizilBypass: слева URL/сайты, справа процессы."""
+
+    def __init__(self, parent, urls_text: str, apps_text: str):
+        super().__init__(parent)
+        self.setWindowTitle("Исключения KizilBypass")
+        self.setModal(True)
+        self.resize(820, 520)
+        root = QVBoxLayout(self)
+        hint = QLabel("Исключённое не идёт в обход. URL исключаются из Zapret, а в TUN гео-выходе выходят напрямую. Процессы исключаются из WireSock туннеля и из TUN гео-выхода. Изменения Zapret применяются при следующем запуске обхода. WireSock применяет процессы после записи настроек службы и перезапуска служб.")
+        hint.setWordWrap(True)
+        hint.setObjectName("muted")
+        root.addWidget(hint)
+        cols = QHBoxLayout()
+        root.addLayout(cols)
+        left = QVBoxLayout()
+        cols.addLayout(left, 1)
+        left.addWidget(QLabel("Сайты и URL"))
+        self.url_list = QListWidget()
+        for item in exclusions.split_urls(urls_text):
+            self.url_list.addItem(item)
+        left.addWidget(self.url_list, 1)
+        url_row = QHBoxLayout()
+        self.url_edit = QLineEdit()
+        self.url_edit.setPlaceholderText("example.com или https://example.com")
+        self.url_edit.returnPressed.connect(self._add_url)
+        url_row.addWidget(self.url_edit, 1)
+        url_row.addWidget(_btn("Добавить", self._add_url))
+        left.addLayout(url_row)
+        left.addWidget(_btn("Удалить выбранный сайт", self._remove_url))
+        right = QVBoxLayout()
+        cols.addLayout(right, 1)
+        right.addWidget(QLabel("Процессы компьютера"))
+        self.app_list = QListWidget()
+        for item in exclusions.split_apps(apps_text):
+            self.app_list.addItem(item)
+        right.addWidget(self.app_list, 1)
+        app_row = QHBoxLayout()
+        self.app_edit = QLineEdit()
+        self.app_edit.setPlaceholderText("firefox.exe или C:\\Games\\game.exe")
+        self.app_edit.returnPressed.connect(self._add_app)
+        app_row.addWidget(self.app_edit, 1)
+        app_row.addWidget(_btn("Добавить", self._add_app))
+        right.addLayout(app_row)
+        right.addWidget(_btn("Удалить выбранный процесс", self._remove_app))
+        self.apply_ws_check = _check("Сразу записать процессы в WireSock (DisallowedApps) и перезапустить службы", False)
+        root.addWidget(self.apply_ws_check)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def _add_url(self):
+        for item in exclusions.split_urls(self.url_edit.text()):
+            if self.url_list.findItems(item, Qt.MatchExactly):
+                continue
+            self.url_list.addItem(item)
+        self.url_edit.clear()
+
+    def _remove_url(self):
+        for item in self.url_list.selectedItems():
+            self.url_list.takeItem(self.url_list.row(item))
+
+    def _add_app(self):
+        for item in exclusions.split_apps(self.app_edit.text()):
+            exists = any(self.app_list.item(i).text().lower() == item.lower() for i in range(self.app_list.count()))
+            if not exists:
+                self.app_list.addItem(item)
+        self.app_edit.clear()
+
+    def _remove_app(self):
+        for item in self.app_list.selectedItems():
+            self.app_list.takeItem(self.app_list.row(item))
+
+    def urls_value(self) -> str:
+        return exclusions.join_urls([self.url_list.item(i).text() for i in range(self.url_list.count())])
+
+    def apps_value(self) -> str:
+        return exclusions.join_apps([self.app_list.item(i).text() for i in range(self.app_list.count())])
 
 
 class KizilApp(QMainWindow):
@@ -1082,6 +1163,16 @@ class KizilApp(QMainWindow):
         self.btn_simple_probe_stop.setEnabled(False)
         sh.addWidget(self.btn_simple_probe_stop)
         col.addWidget(srow)
+        erow = QWidget()
+        eh = QHBoxLayout(erow)
+        eh.setAlignment(Qt.AlignCenter)
+        self.btn_simple_exclusions = _btn("Настроить исключения", self._open_exclusions_dialog)
+        self.btn_simple_exclusions.setToolTip("Сайты и процессы, которые не идут в обход: Zapret пропустит URL, WireSock пропустит процессы, TUN гео-выход выпустит их напрямую.")
+        eh.addWidget(self.btn_simple_exclusions)
+        self.simple_excl_label = QLabel("")
+        self.simple_excl_label.setObjectName("muted")
+        eh.addWidget(self.simple_excl_label)
+        col.addWidget(erow, alignment=Qt.AlignCenter)
         hint = QLabel("Клик по ростку включает лучший найденный способ обхода (или текущий, если проверка ещё не запускалась): росток вырастет в ананас, когда подключение активно. Рядом кнопка региона: выберите страну и включите прокси, затем задайте SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе. Простые тесты — быстрый набор; если они ничего не дали, автоматически запустятся полные (все стратегии Zapret). Детали — кнопка «Ручной режим» сверху.")
         hint.setWordWrap(True)
         hint.setAlignment(Qt.AlignCenter)
@@ -1089,6 +1180,52 @@ class KizilApp(QMainWindow):
         col.addWidget(hint)
         col.addStretch(1)
         self._simple_geo_paint()
+        self._simple_excl_paint()
+
+    def _simple_excl_paint(self):
+        try:
+            if not hasattr(self, "simple_excl_label"):
+                return
+            urls = exclusions.split_urls(self.s.get("excl_urls") or "")
+            apps = exclusions.split_apps(self.s.get("excl_apps") or "")
+            if urls or apps:
+                self.simple_excl_label.setText("Исключено: сайтов %d, процессов %d" % (len(urls), len(apps)))
+            else:
+                self.simple_excl_label.setText("")
+        except Exception:
+            pass
+
+    def _open_exclusions_dialog(self):
+        dlg = ExclusionsDialog(self, str(self.s.get("excl_urls") or ""), str(self.s.get("excl_apps") or ""))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.s["excl_urls"] = dlg.urls_value()
+        self.s["excl_apps"] = dlg.apps_value()
+        settings_mod.save(self.s)
+        self._simple_excl_paint()
+        urls_n = len(exclusions.split_urls(self.s["excl_urls"]))
+        apps_n = len(exclusions.split_apps(self.s["excl_apps"]))
+        self._simple_set_status("Исключения сохранены: сайтов %d, процессов %d. Zapret применит URL при следующем включении обхода." % (urls_n, apps_n))
+        snapshot = dict(self.s)
+        apply_ws = bool(dlg.apply_ws_check.isChecked())
+        def task(log):
+            try:
+                res = exclusions.apply_to_zapret(snapshot, log=log)
+                log("Исключения применены к Zapret: %s" % res)
+            except Exception as exc:
+                log("Исключения Zapret: ошибка записи списков: %s" % str(exc)[:300])
+            if apply_ws:
+                try:
+                    cur = wiresock.read_service_settings()
+                    merged = exclusions.merge_apps(cur.get("DisallowedApps") or snapshot.get("ws_disallowed_apps") or "", snapshot.get("excl_apps") or "")
+                    changed = wiresock.write_service_settings({"ws_disallowed_apps": merged}, log=log)
+                    log("Исключения WireSock записаны в DisallowedApps: %s, файлов: %s" % (merged, changed))
+                    wiresock.restart_services(log=log)
+                    wiresock.close_external_gui(log=log)
+                except Exception as exc:
+                    log("Исключения WireSock не применены: %s" % str(exc)[:300])
+            return True
+        self._run_bg("exclusions_apply", task)
 
     # ---------- helpers поверх backend ----------
     def _combined_callbacks(self):
@@ -2483,6 +2620,13 @@ class KizilApp(QMainWindow):
         if str(out.get("ws_junk_ip") or "").strip().lower() != "quic":
             out["ws_junk_ib"] = ""
             out["ws_dpi_ib"] = ""
+        try:
+            merged = exclusions.merge_apps(out.get("ws_disallowed_apps") or "", self.s.get("excl_apps") or "")
+            if merged != (out.get("ws_disallowed_apps") or ""):
+                out["ws_disallowed_apps"] = merged
+                self.s["ws_disallowed_apps"] = merged
+        except Exception:
+            pass
         settings_mod.save(self.s)
         return out
 
@@ -2855,7 +2999,7 @@ class KizilApp(QMainWindow):
                 self._simple_geo_paint()
                 self._simple_set_status("Подбираю регион %s..." % country)
                 def task(log):
-                    return self.geo_proc.probe_country(country, log=log, max_nodes=mx, tun=tun, tun_interface=tif)
+                    return self.geo_proc.probe_country(country, log=log, max_nodes=mx, tun=tun, tun_interface=tif, settings=dict(self.s))
                 self._run_bg("geo_start", task)
         except Exception:
             pass
@@ -2911,7 +3055,7 @@ class KizilApp(QMainWindow):
         self._simple_geo_paint()
         self.geo_status_label.setText("Подбираю узел страны %s..." % country)
         def task(log):
-            res = self.geo_proc.probe_country(country, log=log, max_nodes=mx, tun=tun, tun_interface=tif)
+            res = self.geo_proc.probe_country(country, log=log, max_nodes=mx, tun=tun, tun_interface=tif, settings=dict(self.s))
             return res
         self._run_bg("geo_start", task)
 
