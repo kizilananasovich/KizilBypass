@@ -595,6 +595,10 @@ class TrayPopup(QWidget):
         super().__init__(parent, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, False)
         self.setWindowTitle("KizilBypass")
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.setInterval(4000)
+        self._hide_timer.timeout.connect(self.hide)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)
         lay.setSpacing(6)
@@ -636,6 +640,10 @@ class TrayPopup(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
+        try:
+            self._hide_timer.start()
+        except Exception:
+            pass
 
     def hideEvent(self, event):
         try:
