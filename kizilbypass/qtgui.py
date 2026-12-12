@@ -955,6 +955,8 @@ class KizilApp(QMainWindow):
             act_restart = menu.addAction("Перезапустить конфиг")
             act_restart.triggered.connect(self._tray_restart_config)
             menu.addSeparator()
+            act_stop_exit = menu.addAction("Остановить и выйти")
+            act_stop_exit.triggered.connect(self._tray_stop_and_exit)
             act_exit = menu.addAction("Выйти")
             act_exit.triggered.connect(self._quit_app)
             self.tray_icon.setContextMenu(menu)
@@ -1076,6 +1078,144 @@ class KizilApp(QMainWindow):
                 self._simple_start()
         except Exception:
             pass
+
+    def _tray_stop_and_exit(self):
+        try:
+            self._tray_single_timer.stop()
+        except Exception:
+            pass
+        self._hide_tray_popup()
+        if getattr(self, "_stop_exit_running", False):
+            return
+        self._pending_stop_exit = True
+        try:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+        except Exception:
+            pass
+        try:
+            self._simple_set_status("Останавливаю всё и выхожу…")
+        except Exception:
+            pass
+        self._log("Трей: Остановить и выйти — останавливаю гео-выход, Zapret и WireSock, затем закрываю приложение")
+        for _ev in (getattr(self, "simple_stop", None), getattr(self, "ws_probe_stop", None), getattr(self, "combined_probe_stop", None)):
+            try:
+                if _ev is not None:
+                    _ev.set()
+            except Exception:
+                pass
+        if not hasattr(self, "_stop_exit_timer"):
+            self._stop_exit_timer = QTimer(self)
+            self._stop_exit_timer.timeout.connect(self._tray_stop_exit_tick)
+        self._stop_exit_timer.start(400)
+        self._tray_stop_exit_tick()
+
+    def _tray_stop_exit_tick(self):
+        try:
+            if getattr(self, "_stop_exit_running", False) or not getattr(self, "_pending_stop_exit", False):
+                return
+            if getattr(self, "simple_busy", False) or getattr(self, "simple_state", "off") == "busy":
+                return
+            try:
+                self._stop_exit_timer.stop()
+            except Exception:
+                pass
+            self._start_tray_stop_exit()
+        except Exception:
+            pass
+
+    def _start_tray_stop_exit(self):
+        self._stop_exit_running = True
+        self._pending_stop_exit = False
+        self.simple_busy = True
+        self.simple_state = "busy"
+        self._simple_paint()
+        self._simple_set_status("Останавливаю всё и выхожу…")
+        def task(log):
+            summary = []
+            try:
+                if getattr(self, "geo_proc", None) is not None and self.geo_proc.is_running():
+                    self.geo_proc.stop(log=log)
+                    summary.append("гео-выход остановлен")
+                    log("Остановить и выйти: гео-выход (sing-box) остановлен")
+                else:
+                    summary.append("гео-выход уже выключен")
+            except Exception as exc:
+                summary.append("гео-выход: ошибка")
+                log("Остановить и выйти: гео-выход: %s" % str(exc)[:300])
+            try:
+                self._geo_ws_before = {}
+            except Exception:
+                pass
+            try:
+                if getattr(self, "gc_runner", None) is not None:
+                    self.gc_runner.stop()
+                    summary.append("GoodCheck остановлен")
+                    log("Остановить и выйти: GoodCheck остановлен")
+            except Exception as exc:
+                log("Остановить и выйти: GoodCheck: %s" % str(exc)[:300])
+            try:
+                m_start, m_stop, m_run = self._combined_callbacks()
+                result = combined.stop_combined(log, manual_stop=m_stop, manual_running=m_run)
+                log("Остановить и выйти: объединённый стоп: %s" % result)
+                summary.append("Zapret и туннель WireSock остановлены")
+            except Exception as exc:
+                summary.append("Zapret и туннель: ошибка")
+                log("Остановить и выйти: объединённый стоп: %s" % str(exc)[:300])
+            try:
+                if zapret_mgr.service_installed() and zapret_mgr.service_state(zapret_mgr.SERVICE_NAME) == "RUNNING":
+                    state = zapret_mgr.stop_service_sc(log=log)
+                    summary.append("служба zapret: %s" % state)
+                    log("Остановить и выйти: служба zapret повторно остановлена: %s" % state)
+            except Exception as exc:
+                log("Остановить и выйти: служба zapret: %s" % str(exc)[:300])
+            try:
+                installed = [n for n in wiresock.ALL_SERVICES if wiresock.service_state(n) is not None]
+                running = [n for n in installed if wiresock.service_state(n) == "RUNNING"]
+                if running:
+                    states = wiresock.stop_services_sc(log=log)
+                    summary.append("службы WireSock остановлены")
+                    log("Остановить и выйти: службы WireSock остановлены: %s" % states)
+                elif installed:
+                    summary.append("службы WireSock уже остановлены")
+                else:
+                    summary.append("службы WireSock не установлены")
+            except Exception as exc:
+                summary.append("службы WireSock: ошибка")
+                log("Остановить и выйти: службы WireSock: %s" % str(exc)[:300])
+            try:
+                if getattr(self, "proc", None) is not None and self.proc.is_running():
+                    self.proc.stop()
+                    summary.append("ручной winws2 остановлен")
+                    log("Остановить и выйти: ручной winws2 остановлен")
+            except Exception as exc:
+                log("Остановить и выйти: ручной winws2: %s" % str(exc)[:300])
+            log("Остановить и выйти: готово (%s). Закрываю приложение." % "; ".join(summary))
+            return {"summary": "; ".join(summary)}
+        self._run_bg("tray_stop_exit", task)
+
+    def _finish_stop_and_exit(self):
+        self._stop_exit_running = False
+        self._pending_stop_exit = False
+        self.simple_busy = False
+        self._simple_busy_since = 0.0
+        self._quit_requested = True
+        try:
+            self._save_settings()
+        except Exception:
+            pass
+        try:
+            self._tray_single_timer.stop()
+        except Exception:
+            pass
+        self._hide_tray_popup()
+        try:
+            if getattr(self, "tray_icon", None) is not None:
+                self.tray_icon.hide()
+        except Exception:
+            pass
+        self.close()
 
     def _quit_app(self):
         self._quit_requested = True
@@ -3741,6 +3881,14 @@ class KizilApp(QMainWindow):
                 self.ws_probe_status_label.setText("Прощупывание DPI завершено")
             except Exception:
                 pass
+        elif name == "tray_stop_exit":
+            try:
+                summ = (val or {}).get("summary") if isinstance(val, dict) else ""
+                if summ:
+                    self._log("Остановить и выйти: %s" % summ)
+            except Exception:
+                pass
+            self._finish_stop_and_exit()
         elif name == "combined_probe":
             try:
                 self.btn_combined_probe_stop.setEnabled(False)
@@ -3933,6 +4081,12 @@ class KizilApp(QMainWindow):
                 self.btn_simple_probe_stop.setEnabled(False)
             except Exception:
                 pass
+        if name == "tray_stop_exit":
+            try:
+                self._append_log("Остановить и выйти: задача завершилась с ошибкой, закрываю приложение: %s" % tb[:500])
+            except Exception:
+                pass
+            self._finish_stop_and_exit()
         if name == "combined_probe":
             try:
                 self.btn_combined_probe_stop.setEnabled(False)
