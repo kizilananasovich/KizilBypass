@@ -1665,7 +1665,7 @@ class App:
         self.warp_ka_var = tk.StringVar(value=str(self.s.get("warp_keepalive") or 25))
         self.warp_psk_var = tk.StringVar(value=self.s.get("warp_preshared_key") or "")
         ttk.Label(opt, text="DNS:").grid(row=0, column=0, sticky="w", padx=(0, 3), pady=2)
-        dns_labels = [warp.DNS_PRESET_LABELS[k] for k in ("cloudflare", "cloudflare_v4", "google", "quad9", "adguard", "yandex", "yandex_safe", "yandex_family", "custom", "none")]
+        dns_labels = [warp.DNS_PRESET_LABELS[k] for k in ("cloudflare", "cloudflare_v4", "google", "quad9", "adguard", "yandex", "yandex_safe", "yandex_family", "geohide_eu", "geohide_us", "custom", "none")]
         self.warp_dns_combo = ttk.Combobox(opt, values=dns_labels, width=18, state="readonly")
         lbl = warp.DNS_PRESET_LABELS.get(self.warp_dns_preset_var.get(), warp.DNS_PRESET_LABELS["cloudflare"])
         self.warp_dns_combo.set(lbl)
@@ -2313,7 +2313,7 @@ class App:
 
     def _warp_dns_toggled(self):
         self.warp_dns_entry.configure(state="normal" if self._warp_dns_key() == "custom" else "disabled")
-        if self._warp_dns_key() == "cloudflare_v4":
+        if self._warp_dns_key() == "cloudflare_v4" or self._warp_dns_key().startswith("geohide_"):
             self.warp_ipv6_var.set(False)
 
     def _warp_routing_toggled(self):

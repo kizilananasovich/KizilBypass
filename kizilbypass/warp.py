@@ -31,6 +31,11 @@ DNS_PRESETS = {
     "yandex": "77.88.8.8, 77.88.8.1, 2a02:6b8::feed:0ff, 2a02:6b8:0:1::feed:0ff",
     "yandex_safe": "77.88.8.88, 77.88.8.2, 2a02:6b8::feed:bad, 2a02:6b8:0:1::feed:bad",
     "yandex_family": "77.88.8.7, 77.88.8.3, 2a02:6b8::feed:a11, 2a02:6b8:0:1::feed:a11",
+    # GeoHide: Smart DNS. Для доменов из его списка отдаёт IP SNI-прокси
+    # (EU/US), сайт видит страну прокси. Отдельного IPv6 в публичных
+    # инструкциях нет, поэтому пресеты только IPv4.
+    "geohide_eu": "193.233.112.88, 159.194.200.33",
+    "geohide_us": "192.255.159.240, 192.255.159.241",
     "none": "",
 }
 DNS_PRESET_LABELS = {
@@ -42,6 +47,8 @@ DNS_PRESET_LABELS = {
     "yandex": "Yandex Basic (77.88.8.8)",
     "yandex_safe": "Yandex Safe (77.88.8.88)",
     "yandex_family": "Yandex Family (77.88.8.7)",
+    "geohide_eu": "GeoHide EU (Smart DNS)",
+    "geohide_us": "GeoHide US (Smart DNS)",
     "custom": "Свой DNS...",
     "none": "Без DNS",
 }
@@ -192,7 +199,7 @@ def normalize_options(opts=None):
     if dns_preset == "custom" and not dns:
         raise WarpError("Для «Свой DNS» укажите адреса резолверов")
     ipv6 = bool(o.get("ipv6", True))
-    if dns_preset == "cloudflare_v4":
+    if dns_preset == "cloudflare_v4" or dns_preset.startswith("geohide_"):
         ipv6 = False
     try:
         mtu = int(o.get("mtu", 1280) or 1280)

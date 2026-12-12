@@ -2783,7 +2783,7 @@ class KizilApp(QMainWindow):
         self.warp_ka_on_check = _check("PersistentKeepalive", bool(self.s.get("warp_keepalive_enabled", True)))
         self.warp_ka_edit = _line(str(self.s.get("warp_keepalive") or 25), 70)
         self.warp_psk_edit = _line(self.s.get("warp_preshared_key") or "", 180, password=True)
-        dns_keys = ("cloudflare", "cloudflare_v4", "google", "quad9", "adguard", "yandex", "yandex_safe", "yandex_family", "custom", "none")
+        dns_keys = ("cloudflare", "cloudflare_v4", "google", "quad9", "adguard", "yandex", "yandex_safe", "yandex_family", "geohide_eu", "geohide_us", "custom", "none")
         self.warp_dns_combo = _combo([warp.DNS_PRESET_LABELS[k] for k in dns_keys], current=warp.DNS_PRESET_LABELS.get(self.s.get("warp_dns_preset") or "cloudflare", warp.DNS_PRESET_LABELS["cloudflare"]))
         self.warp_dns_combo.currentTextChanged.connect(lambda _t: self._warp_dns_toggled())
         self.warp_rout_combo = _combo([warp.ROUTING_LABELS[k] for k in warp.ROUTING_PRESETS], current=warp.ROUTING_LABELS.get(self.s.get("warp_routing") or "all", warp.ROUTING_LABELS["all"]))
@@ -2843,7 +2843,7 @@ class KizilApp(QMainWindow):
     def _warp_dns_toggled(self):
         try:
             self.warp_dns_custom_edit.setEnabled(self._warp_dns_key() == "custom")
-            if self._warp_dns_key() == "cloudflare_v4":
+            if self._warp_dns_key() == "cloudflare_v4" or self._warp_dns_key().startswith("geohide_"):
                 self.warp_ipv6_check.setChecked(False)
         except Exception:
             pass
