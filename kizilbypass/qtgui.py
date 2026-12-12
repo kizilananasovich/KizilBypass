@@ -1041,6 +1041,10 @@ class KizilApp(QMainWindow):
         self.simple_geo_combo.setToolTip("Страна выхода для приложений через прокси. После включения заданного прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе сайты и сервисы будут видеть эту страну.")
         self.simple_geo_combo.currentTextChanged.connect(lambda _t: self._simple_geo_collect())
         wh.addWidget(self.simple_geo_combo)
+        self.simple_geo_mode_combo = _combo(["Прокси", "TUN вся система"], current="TUN вся система" if str(self.s.get("geo_mode") or "socks").lower() == "tun" else "Прокси")
+        self.simple_geo_mode_combo.setToolTip("Прокси: только приложения с SOCKS5 127.0.0.1:2080. TUN вся система: весь трафик Windows через выбранную страну, нужен запуск от администратора.")
+        self.simple_geo_mode_combo.currentTextChanged.connect(lambda _t: self._simple_geo_collect())
+        wh.addWidget(self.simple_geo_mode_combo)
         self.btn_simple_geo = _btn("Регион: RU", self._simple_geo_toggle)
         self.btn_simple_geo.setToolTip("Включить или выключить гео-прокси выбранной страны. WireSock и Zapret при этом не отключаются.")
         wh.addWidget(self.btn_simple_geo)
@@ -2716,7 +2720,7 @@ class KizilApp(QMainWindow):
         box = _panel("Автономный регион без VPS (sing-box, публичные подписки)", f)
         lay.addWidget(box)
         bl = QVBoxLayout(box)
-        hint = QLabel("WARP страну не меняет: сайты видят RU при любом endpoint. Этот слой поднимает sing-box поверх текущей сети и даёт страневый выход. WireSock и Zapret не отключаются. После включения прокси программно задайте SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в нужном приложении, либо используйте браузер с этими настройками.")
+        hint = QLabel("WARP страну не меняет: сайты видят RU при любом endpoint. Этот слой поднимает sing-box поверх текущей сети и даёт страневый выход. WireSock и Zapret не отключаются. Режим Прокси: задайте SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в приложении. Режим TUN: весь трафик системы через выбранную страну. TUN требует прав администратора и может кратковременно менять маршруты.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         bl.addWidget(hint)
@@ -2729,8 +2733,10 @@ class KizilApp(QMainWindow):
         self.geo_max_edit = _line(str(self.s.get("geo_max_nodes") or 12), 70)
         self.geo_socks_check = _check("Оставлять SOCKS и HTTP прокси", bool(self.s.get("geo_socks_enabled", True)))
         self.geo_socks_check.toggled.connect(lambda _v: self._geo_collect())
+        self.geo_mode_combo = _combo(["Прокси", "TUN вся система"], current="TUN вся система" if str(self.s.get("geo_mode") or "socks").lower() == "tun" else "Прокси")
+        self.geo_mode_combo.currentTextChanged.connect(lambda _t: self._geo_collect())
         bl.addWidget(_row([QLabel("Страна выхода:"), self.geo_country_combo, QLabel("Пробовать узлов:"), self.geo_max_edit]))
-        bl.addWidget(_row([self.geo_socks_check]))
+        bl.addWidget(_row([QLabel("Режим:"), self.geo_mode_combo, self.geo_socks_check]))
         self.geo_status_label = QLabel("Гео-выход выключен")
         bl.addWidget(self.geo_status_label)
         bl.addWidget(_row([_btn("Подключить регион DE/NL/PL...", lambda: self._geo_start()), _btn("Проверить выход", lambda: self._geo_check()), _btn("Отключить гео-выход", lambda: self._geo_stop())]))
@@ -2751,10 +2757,24 @@ class KizilApp(QMainWindow):
             pass
         return str(self.s.get("geo_country") or "DE").upper()
 
+    def _geo_mode_value(self, source=None):
+        try:
+            if source == "simple" and hasattr(self, "simple_geo_mode_combo"):
+                return "tun" if self.simple_geo_mode_combo.currentText().startswith("TUN") else "socks"
+            if source == "manual" and hasattr(self, "geo_mode_combo"):
+                return "tun" if self.geo_mode_combo.currentText().startswith("TUN") else "socks"
+            for combo in (getattr(self, "simple_geo_mode_combo", None), getattr(self, "geo_mode_combo", None)):
+                if combo is not None:
+                    return "tun" if combo.currentText().startswith("TUN") else "socks"
+        except Exception:
+            pass
+        return str(self.s.get("geo_mode") or "socks").lower()
+
     def _simple_geo_collect(self):
         try:
             code = self._simple_geo_code()
             self.s["geo_country"] = code
+            self.s["geo_mode"] = self._geo_mode_value("simple")
             try:
                 if hasattr(self, "geo_country_combo"):
                     want = geoproxy.COUNTRY_LABELS.get(code, code)
@@ -2783,13 +2803,21 @@ class KizilApp(QMainWindow):
                 self.btn_simple_geo.setToolTip("Подбираю живой узел выбранной страны. Дождитесь конца подбора, повторный запуск сейчас собьёт проверку.")
             elif running:
                 loc = str(getattr(self.geo_proc, "loc", "") or self.s.get("geo_last_loc") or self._simple_geo_code()).upper()
-                self.btn_simple_geo.setText("Регион: %s вкл" % loc)
+                mode = str(getattr(self.geo_proc, "mode", "") or self.s.get("geo_mode") or "socks").lower()
+                suffix = " TUN" if mode == "tun" else ""
+                self.btn_simple_geo.setText("Регион: %s вкл%s" % (loc, suffix))
                 self.btn_simple_geo.setEnabled(True)
-                self.btn_simple_geo.setToolTip("Гео-прокси включён: выход %s. Нажмите, чтобы выключить. WireSock и Zapret не отключаются. Задайте прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе." % loc)
+                if mode == "tun":
+                    self.btn_simple_geo.setToolTip("TUN включён: вся система выходит через страну %s. Нажмите, чтобы выключить. WireSock и Zapret не отключаются. Если сеть пропала, выключите регион кнопкой или закройте приложение." % loc)
+                else:
+                    self.btn_simple_geo.setToolTip("Гео-прокси включён: выход %s. Нажмите, чтобы выключить. WireSock и Zapret не отключаются. Задайте прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе." % loc)
             else:
                 self.btn_simple_geo.setText("Регион: %s" % self._simple_geo_code())
                 self.btn_simple_geo.setEnabled(True)
-                self.btn_simple_geo.setToolTip("Включить гео-прокси выбранной страны. WireSock и Zapret при этом не отключаются. После включения задайте прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе.")
+                if self._geo_mode_value() == "tun":
+                    self.btn_simple_geo.setToolTip("Включить TUN на выбранную страну: весь трафик системы пойдёт через неё. Нужен запуск от администратора. WireSock и Zapret не отключаются, но маршруты системы временно поменяются.")
+                else:
+                    self.btn_simple_geo.setToolTip("Включить гео-прокси выбранной страны. WireSock и Zapret при этом не отключаются. После включения задайте прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе.")
         except Exception:
             pass
 
@@ -2803,11 +2831,13 @@ class KizilApp(QMainWindow):
                 self._simple_geo_collect()
                 country = self._simple_geo_code()
                 mx = int(self.s.get("geo_max_nodes") or 12)
+                tun = self._geo_mode_value() == "tun"
+                tif = str(self.s.get("geo_tun_interface") or "KizilTun")
                 self._geo_busy = True
                 self._simple_geo_paint()
                 self._simple_set_status("Подбираю регион %s..." % country)
                 def task(log):
-                    return self.geo_proc.probe_country(country, log=log, max_nodes=mx)
+                    return self.geo_proc.probe_country(country, log=log, max_nodes=mx, tun=tun, tun_interface=tif)
                 self._run_bg("geo_start", task)
         except Exception:
             pass
@@ -2827,6 +2857,14 @@ class KizilApp(QMainWindow):
             except Exception:
                 self.s["geo_max_nodes"] = 12
             self.s["geo_socks_enabled"] = bool(self.geo_socks_check.isChecked())
+            self.s["geo_mode"] = self._geo_mode_value("manual")
+            try:
+                if hasattr(self, "simple_geo_mode_combo"):
+                    want_mode = "TUN вся система" if self.s["geo_mode"] == "tun" else "Прокси"
+                    if self.simple_geo_mode_combo.currentText() != want_mode:
+                        self.simple_geo_mode_combo.setCurrentText(want_mode)
+            except Exception:
+                pass
             try:
                 if hasattr(self, "simple_geo_combo"):
                     code = str(self.s.get("geo_country") or "DE").upper()
@@ -2845,11 +2883,13 @@ class KizilApp(QMainWindow):
         self._geo_collect()
         country = self._geo_country_code()
         mx = int(self.s.get("geo_max_nodes") or 12)
+        tun = self._geo_mode_value() == "tun"
+        tif = str(self.s.get("geo_tun_interface") or "KizilTun")
         self._geo_busy = True
         self._simple_geo_paint()
         self.geo_status_label.setText("Подбираю узел страны %s..." % country)
         def task(log):
-            res = self.geo_proc.probe_country(country, log=log, max_nodes=mx)
+            res = self.geo_proc.probe_country(country, log=log, max_nodes=mx, tun=tun, tun_interface=tif)
             return res
         self._run_bg("geo_start", task)
 
@@ -3105,8 +3145,13 @@ class KizilApp(QMainWindow):
                         settings_mod.save(self.s)
                     except Exception:
                         pass
-                    self.geo_status_label.setText("Регион %s включён: выход %s, прокси SOCKS %s, HTTP %s" % (res.get("loc") or "?", res.get("ip") or "?", res.get("socks") or "127.0.0.1:2080", res.get("http") or "127.0.0.1:2081"))
-                    self._simple_set_status("Регион %s включён: прокси SOCKS5 127.0.0.1:2080, HTTP 127.0.0.1:2081. Задайте прокси в браузере или программе." % (res.get("loc") or self._simple_geo_code()))
+                    _mode = str(res.get("mode") or "socks").lower()
+                    if _mode == "tun":
+                        self.geo_status_label.setText("TUN включён: вся система через страну %s, выход %s. Выключить можно кнопкой Отключить гео-выход." % (res.get("loc") or "?", res.get("ip") or "?"))
+                        self._simple_set_status("TUN включён: вся система выходит через %s. Если сеть пропала, выключите регион кнопкой рядом с питанием." % (res.get("loc") or self._simple_geo_code()))
+                    else:
+                        self.geo_status_label.setText("Регион %s включён: выход %s, прокси SOCKS %s, HTTP %s" % (res.get("loc") or "?", res.get("ip") or "?", res.get("socks") or "127.0.0.1:2080", res.get("http") or "127.0.0.1:2081"))
+                        self._simple_set_status("Регион %s включён: прокси SOCKS5 127.0.0.1:2080, HTTP 127.0.0.1:2081. Задайте прокси в браузере или программе." % (res.get("loc") or self._simple_geo_code()))
                     self._simple_geo_paint()
                 else:
                     self.geo_status_label.setText("Гео-выход: см. лог")

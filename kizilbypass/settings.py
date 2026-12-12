@@ -40,6 +40,8 @@ DEFAULTS = {
     "simple_test_level": "quick",
     "simple_last_kind": "ws",
     "geo_country": "DE",
+    "geo_mode": "socks",
+    "geo_tun_interface": "KizilTun",
     "geo_socks_enabled": True,
     "geo_max_nodes": 12,
     "geo_last_tag": "",

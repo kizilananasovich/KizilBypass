@@ -103,21 +103,35 @@ def fetch_subscription(country: str, log=lambda m: None) -> list:
     raise RuntimeError("Подписка недоступна: %s" % str(last)[:300] if last else "пустые подписки")
 
 
-def build_config(outbound: dict, socks_port: int, http_port: int) -> dict:
-    """Один outbound + локальные SOCKS5 и HTTP inbound. TUN не поднимаем:
+def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = False, tun_interface: str = "KizilTun") -> dict:
+    """Один outbound + локальные SOCKS5 и HTTP inbound.
 
-    системный трафик не перехватываем, WireSock остаётся источником сети,
-    sing-box работает как обычный локальный прокси поверх него.
+    tun=False: только локальный прокси, системный трафик не перехватываем.
+    tun=True: дополнительно TUN inbound для всей системы. Подбор узла
+    всегда идёт в socks режиме, TUN поднимается только на финальном
+    найденном узле, чтобы плохой узел не уронил маршруты.
     """
     ob = copy.deepcopy(outbound)
     ob.setdefault("tag", "geo-out")
+    inbounds = [
+        {"type": "socks", "tag": "geo-socks", "listen": "127.0.0.1", "listen_port": int(socks_port)},
+        {"type": "http", "tag": "geo-http", "listen": "127.0.0.1", "listen_port": int(http_port)},
+    ]
+    if tun:
+        inbounds.append({
+            "type": "tun",
+            "tag": "geo-tun",
+            "interface_name": tun_interface or "KizilTun",
+            "address": ["172.18.0.1/30", "fdfe:dcba:9876::1/126"],
+            "auto_route": True,
+            "strict_route": True,
+            "stack": "mixed",
+        })
     return {
         "log": {"level": "error"},
-        "inbounds": [
-            {"type": "socks", "tag": "geo-socks", "listen": "127.0.0.1", "listen_port": int(socks_port)},
-            {"type": "http", "tag": "geo-http", "listen": "127.0.0.1", "listen_port": int(http_port)},
-        ],
+        "inbounds": inbounds,
         "outbounds": [ob],
+        "route": {"auto_detect_interface": True, "final": ob.get("tag") or "geo-out"} if tun else {"final": ob.get("tag") or "geo-out"},
     }
 
 
@@ -160,6 +174,8 @@ class GeoProxyProcess:
         self.country = ""
         self.tag = ""
         self.loc = ""
+        self.mode = "socks"
+        self.tun_interface = "KizilTun"
 
     def is_running(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
@@ -177,11 +193,11 @@ class GeoProxyProcess:
             self.proc = None
             log("Гео-выход: sing-box остановлен")
 
-    def _spawn(self, outbound: dict, country: str, socks_port: int, http_port: int, log):
+    def _spawn(self, outbound: dict, country: str, socks_port: int, http_port: int, log, tun: bool = False, tun_interface: str = "KizilTun"):
         exe = singbox_exe()
         if not exe.exists():
             raise RuntimeError("sing-box.exe не найден: %s" % exe)
-        cfg = build_config(outbound, socks_port, http_port)
+        cfg = build_config(outbound, socks_port, http_port, tun=tun, tun_interface=tun_interface)
         geo_dir()
         cfg_path = geo_dir() / "active.json"
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
@@ -197,10 +213,12 @@ class GeoProxyProcess:
         self.http_port = int(http_port)
         self.country = (country or "").upper()
         self.tag = str(outbound.get("tag") or "")
+        self.mode = "tun" if tun else "socks"
+        self.tun_interface = tun_interface or "KizilTun"
         time.sleep(1.2)
         return self.proc.poll() is None
 
-    def probe_country(self, country: str, log=lambda m: None, max_nodes: int = 12, want_loc=None):
+    def probe_country(self, country: str, log=lambda m: None, max_nodes: int = 12, want_loc=None, tun: bool = False, tun_interface: str = "KizilTun"):
         """Найти живой узел страны и оставить его поднятым.
 
         Узлы перебираются по одному: поднял один sing-box, проверил trace,
@@ -228,9 +246,17 @@ class GeoProxyProcess:
             log("Гео-выход %s: узел %s -> loc=%s ip=%s colo=%s" % (code, tag, loc or "-", tr.get("ip") or "-", tr.get("colo") or "-"))
             if loc == want:
                 self.loc = loc
+                if tun:
+                    log("Гео-выход %s: узел %s живой, перезапускаю его в TUN режиме" % (code, tag))
+                    self.stop(log=log)
+                    if not self._spawn(ob, code, socks_port, http_port, log, tun=True, tun_interface=tun_interface):
+                        raise RuntimeError("Гео-выход %s: sing-box не поднял TUN на узле %s" % (code, tag))
+                    return {"country": code, "loc": loc, "ip": tr.get("ip") or "", "colo": tr.get("colo") or "",
+                            "tag": tag, "socks": "127.0.0.1:%d" % socks_port, "http": "127.0.0.1:%d" % http_port,
+                            "socks_port": socks_port, "http_port": http_port, "tried": tried, "mode": "tun", "tun_interface": tun_interface or "KizilTun"}
                 return {"country": code, "loc": loc, "ip": tr.get("ip") or "", "colo": tr.get("colo") or "",
                         "tag": tag, "socks": "127.0.0.1:%d" % socks_port, "http": "127.0.0.1:%d" % http_port,
-                        "socks_port": socks_port, "http_port": http_port, "tried": tried}
+                        "socks_port": socks_port, "http_port": http_port, "tried": tried, "mode": "socks"}
             self.stop(log=log)
         self.stop(log=log)
         raise RuntimeError("Гео-выход %s: за %d узлов живой страны %s не нашлось" % (code, tried, want))
