@@ -118,20 +118,12 @@ def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = Fa
         {"type": "http", "tag": "geo-http", "listen": "127.0.0.1", "listen_port": int(http_port)},
     ]
     if tun:
-        inbounds.append({
-            "type": "tun",
-            "tag": "geo-tun",
-            "interface_name": tun_interface or "KizilTun",
-            "address": ["172.18.0.1/30", "fdfe:dcba:9876::1/126"],
-            "auto_route": True,
-            "strict_route": True,
-            "stack": "mixed",
-        })
+        raise RuntimeError("TUN отключён: перехватывает все маршруты и при смерти узла ломает WireSock и сеть. Используйте SOCKS прокси 127.0.0.1:2080.")
     return {
         "log": {"level": "error"},
         "inbounds": inbounds,
         "outbounds": [ob],
-        "route": {"auto_detect_interface": True, "final": ob.get("tag") or "geo-out"} if tun else {"final": ob.get("tag") or "geo-out"},
+        "route": {"final": ob.get("tag") or "geo-out"},
     }
 
 
@@ -271,6 +263,8 @@ class GeoProxyProcess:
         return self.proc.poll() is None
 
     def probe_country(self, country: str, log=lambda m: None, max_nodes: int = 12, want_loc=None, tun: bool = False, tun_interface: str = "KizilTun"):
+        if tun:
+            raise RuntimeError("TUN отключён: перехватывает все маршруты и при смерти узла ломает WireSock и сеть. Используйте SOCKS прокси 127.0.0.1:2080.")
         """Найти живой узел страны и оставить его поднятым.
 
         Узлы перебираются по одному: поднял один sing-box, проверил trace,
@@ -298,33 +292,6 @@ class GeoProxyProcess:
             log("Гео-выход %s: узел %s -> loc=%s ip=%s colo=%s" % (code, tag, loc or "-", tr.get("ip") or "-", tr.get("colo") or "-"))
             if loc == want:
                 self.loc = loc
-                if tun:
-                    log("Гео-выход %s: узел %s живой, перезапускаю его в TUN режиме" % (code, tag))
-                    self.stop(log=log)
-                    tun_ok = False
-                    last_tail = ""
-                    for attempt in range(1, 4):
-                        if self._spawn(ob, code, socks_port, http_port, log, tun=True, tun_interface=tun_interface):
-                            time.sleep(1.5)
-                            if self.is_running() and tun_adapter_present(tun_interface):
-                                tun_ok = True
-                                break
-                            if self.is_running():
-                                log("Гео-выход %s TUN попытка %d: sing-box жив, но адаптер %s не появился в системе" % (code, attempt, tun_interface))
-                        last_tail = self.read_log_tail()
-                        if last_tail:
-                            log("Гео-выход %s TUN попытка %d хвост sing-box.log: %s" % (code, attempt, last_tail.replace(chr(10), " | ")[:1200]))
-                        self.stop(log=log)
-                        time.sleep(1.0)
-                    if not tun_ok:
-                        tail = self.read_log_tail()
-                        msg = "Гео-выход %s: sing-box не поднял TUN на узле %s после 3 попыток" % (code, tag)
-                        if tail:
-                            msg += ". Хвост лога: " + tail.replace(chr(10), " | ")[:1500]
-                        raise RuntimeError(msg)
-                    return {"country": code, "loc": loc, "ip": tr.get("ip") or "", "colo": tr.get("colo") or "",
-                            "tag": tag, "socks": "127.0.0.1:%d" % socks_port, "http": "127.0.0.1:%d" % http_port,
-                            "socks_port": socks_port, "http_port": http_port, "tried": tried, "mode": "tun", "tun_interface": tun_interface or "KizilTun"}
                 return {"country": code, "loc": loc, "ip": tr.get("ip") or "", "colo": tr.get("colo") or "",
                         "tag": tag, "socks": "127.0.0.1:%d" % socks_port, "http": "127.0.0.1:%d" % http_port,
                         "socks_port": socks_port, "http_port": http_port, "tried": tried, "mode": "socks"}
