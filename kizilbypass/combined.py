@@ -64,6 +64,13 @@ def resolve_preset(preset_key, settings=None, ws_dpi_override=None):
         ws_dpi = None
     else:
         ws_dpi = dict(warp.DPI_PRESETS.get(ws_key, {}))
+    zap_on = zap not in (None, "", "off")
+    if zap_on and ws_dpi is not None:
+        # Полная взаимозаменяемость DPI: включённый Zapret полностью
+        # заменяет DPI механизм WireSock. В профиль пишется пустой DPI,
+        # чтобы S/J/H/Id и служебные таймеры туннеля не дублировали работу winws2.
+        ws_dpi = {}
+        ws_key_resolved = "off"
     return {"key": key, "label": defn["label"], "zapret": zap,
             "ws_dpi": ws_dpi, "ws_key": ws_key_resolved}
 
@@ -140,23 +147,76 @@ def check_conflicts(settings, resolved, ws_profile="", endpoint=None,
     return out
 
 
-def _prestart_stop_all(log, manual_stop=None, manual_running=None, quiet=False):
+def _zapret_is_running(manual_running=None):
+    try:
+        if manual_running is not None and bool(manual_running()):
+            return True
+    except Exception:
+        pass
+    try:
+        if process_running("winws2.exe"):
+            return True
+    except Exception:
+        pass
+    try:
+        return zapret_mgr.service_installed() and zapret_mgr.service_state(zapret_mgr.SERVICE_NAME) == "RUNNING"
+    except Exception:
+        return False
+
+
+def _working_base(log, manual_running=None):
+    """Что уже работает на машине прямо сейчас, без остановки.
+
+    Возвращает (zapret_on, ws_connected, ws_active). Это база для
+    взаимной проверки: работающий Zapret остаётся базой для WireSock,
+    работающий WireSock остаётся базой для Zapret.
+    """
+    zap_on = _zapret_is_running(manual_running)
+    ws_conn = False
+    ws_active = None
+    try:
+        ws_conn = bool(wiresock.is_connected())
+    except Exception:
+        ws_conn = False
+    if ws_conn:
+        try:
+            ws_active = wiresock._active_profile_name()
+        except Exception:
+            ws_active = None
+    return zap_on, ws_conn, ws_active
+
+
+def _prestart_stop_all(log, manual_stop=None, manual_running=None, quiet=False, keep_zapret=False, keep_wiresock=False):
     """Предстартовая зачистка перед включением VPN и перед probe.
 
-    Сначала останавливается Zapret в обоих формах: ручной winws2 и
-    служба Windows. Потом отключается текущий туннель WireSock,
-    но только если CLI реально видит подключение: disconnect на
-    отключённом WireSock висит до таймаута и вешает операцию.
+    По умолчанию останавливается всё живое: ручной winws2, служба
+    Zapret и текущий туннель WireSock. Если вызывающий явно просит
+    keep_zapret или keep_wiresock, уже работающая часть не трогается
+    и используется как база для проверки второй части.
     Службы Windows при этом не останавливаются и не переустанавливаются.
     """
     moved = False
-    try:
-        if _stop_zapret(log, manual_stop, manual_running, quiet=quiet):
-            moved = True
-            if not quiet:
-                log("Предстарт: Zapret остановлен (ручной процесс и служба)")
-    except Exception as exc:
-        log("Предстарт: остановка Zapret: %s" % str(exc)[:220])
+    if keep_zapret:
+        try:
+            if _zapret_is_running(manual_running) and not quiet:
+                log("Предстарт: Zapret уже работает — использую его как базу, не останавливаю")
+        except Exception:
+            pass
+    else:
+        try:
+            if _stop_zapret(log, manual_stop, manual_running, quiet=quiet):
+                moved = True
+                if not quiet:
+                    log("Предстарт: Zapret остановлен (ручной процесс и служба)")
+        except Exception as exc:
+            log("Предстарт: остановка Zapret: %s" % str(exc)[:220])
+    if keep_wiresock:
+        try:
+            if wiresock.is_connected() and not quiet:
+                log("Предстарт: WireSock уже подключён — использую его как базу, не отключаю")
+        except Exception:
+            pass
+        return moved
     try:
         connected = bool(wiresock.is_connected())
     except Exception as exc:
@@ -333,7 +393,22 @@ def start_combined(log, settings, resolved, ws_profile="", ws_opts=None,
         log("ВНИМАНИЕ (объединённый режим): " + w)
     result = {"conflicts": conflicts}
     log("Объединённый запуск: %s (Zapret mode=%s)" % (describe_resolved(resolved), zapret_mode or "auto"))
-    _prestart_stop_all(log, manual_stop=manual_stop, manual_running=manual_running)
+    zap_was_on, ws_was_on, _ws_active = _working_base(log, manual_running=manual_running)
+    result["base_zapret_on"] = bool(zap_was_on)
+    result["base_ws_on"] = bool(ws_was_on)
+    strat_for_base = resolved.get("zapret")
+    zap_on = strat_for_base not in (None, "", "off")
+    if zap_on:
+        # Zapret включён в пресете: он и есть DPI механизм. WireSock DPI
+        # принудительно пустой независимо от того, что было в пресете.
+        resolved = dict(resolved)
+        resolved["ws_dpi"] = {}
+        resolved["ws_key"] = "off"
+        result["ws_dpi_replaced_by_zapret"] = True
+        log("Объединённый режим: Zapret включён — DPI WireSock полностью заменён механизмом Zapret (WS-DPI пустой)")
+    keep_zapret = bool(zap_was_on and zap_on)
+    keep_wiresock = bool(ws_was_on and resolved.get("ws_dpi") is not None and not zap_on)
+    _prestart_stop_all(log, manual_stop=manual_stop, manual_running=manual_running, keep_zapret=keep_zapret, keep_wiresock=keep_wiresock)
     try:
         excl = exclusions.apply_to_zapret(settings or {}, log=log)
         result["exclusions"] = excl
@@ -691,11 +766,17 @@ def probe_matrix(log, settings, ws_profile, candidates,
     urls = urls[:max(1, int(url_limit or 25))]
     snap = snapshot_state(settings or {}, prof, manual_running=manual_running)
     log("Объединённый probe: снимок состояния: %s" % {k: snap.get(k) for k in ("z_was", "z_service_running", "ws_connected", "ws_active", "ws_target")})
+    base_zapret_on = bool(snap.get("z_was"))
+    base_ws_on = bool(snap.get("ws_connected"))
+    if base_zapret_on:
+        log("Объединённый probe: база Zapret уже работает (%s) — проверяю WireSock на ней, рабочий Zapret не останавливаю" % (snap.get("z_strategy_file") or snap.get("z_registry") or "winws2"))
+    if base_ws_on:
+        log("Объединённый probe: база WireSock уже подключена (%s) — проверяю Zapret на ней" % (snap.get("ws_active") or snap.get("ws_target") or ""))
     clone = None
     results = {}
     iso_snap = None
     try:
-        _prestart_stop_all(log, manual_stop=manual_stop, manual_running=manual_running)
+        _prestart_stop_all(log, manual_stop=manual_stop, manual_running=manual_running, keep_zapret=base_zapret_on, keep_wiresock=base_ws_on)
         # Изоляция через виртуальный адаптер + per-app split: туннель
         # теста не перехватывает весь ПК, а только тестовый curl.
         # Работает везде (прозрачный LWF и Virtual Adapter) — один
@@ -734,8 +815,10 @@ def probe_matrix(log, settings, ws_profile, candidates,
                     pass
             log("Объединённый probe: %s" % label)
             try:
-                _stop_zapret(log, manual_stop, manual_running, quiet=True)
                 kind = cand.get("kind") or ("zapret" if (cand.get("ws_key") == "") else "ws")
+                cand_zap_on = cand.get("zapret") not in (None, "", "off")
+                if not (base_zapret_on and kind == "zapret" and cand.get("zapret") == snap.get("z_strategy_file")):
+                    _stop_zapret(log, manual_stop, manual_running, quiet=True)
                 if kind in ("zapret", "direct"):
                     # Без WireSock вообще: не подключаем клон и не трогаем DPI.
                     # Иначе мёртвый туннель WireSock хоронит оценку рабочей
@@ -771,7 +854,10 @@ def probe_matrix(log, settings, ws_profile, candidates,
                         wiresock.disconnect()
                 except Exception:
                     pass
-                wiresock.set_profile_dpi(clone, dict(cand.get("ws_dpi") or {}), replace=True)
+                eff_ws_dpi = {} if cand_zap_on else dict(cand.get("ws_dpi") or {})
+                if cand_zap_on and cand.get("ws_key") not in ("", "off", None):
+                    log(" кандидат %s: Zapret включён — DPI WireSock заменён пустым, механизм полностью у Zapret" % label)
+                wiresock.set_profile_dpi(clone, eff_ws_dpi, replace=True)
                 # Свежим службам нужен прогрев: ждём фактического подключения
                 # с повторами connect, а не верим одному connect+sleep(2).
                 wiresock.wait_connected(clone, timeout=25, log=log)
@@ -808,8 +894,8 @@ def probe_matrix(log, settings, ws_profile, candidates,
                 ok = sum(1 for c in res.values() if c != "000")
                 log(" кандидат %s: %d/%d" % (label, ok, len(urls)))
                 results[label] = {"score": ok, "total": len(urls), "codes": res,
-                                    "zapret": cand.get("zapret"), "ws_dpi": dict(cand.get("ws_dpi") or {}),
-                                    "ws_key": cand.get("ws_key")}
+                                    "zapret": cand.get("zapret"), "ws_dpi": dict(eff_ws_dpi),
+                                    "ws_key": ("off" if cand_zap_on else cand.get("ws_key"))}
             except Exception as exc:
                 log(" кандидат %s: ошибка: %s" % (label, exc))
                 results[label] = {"score": 0, "total": len(urls), "codes": {},
