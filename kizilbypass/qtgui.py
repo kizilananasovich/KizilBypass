@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import __app_name__, __version__, bootstrap, combined, diag, exclusions, geoproxy, goodcheck, paths, warp, wiresock, zapret_mgr
+from . import __app_name__, __version__, appupdate, bootstrap, combined, diag, exclusions, geoproxy, goodcheck, paths, warp, wiresock, zapret_mgr
 from . import settings as settings_mod
 from .util import is_admin, open_path, physical_default_ipv4, process_running, relaunch_admin
 
@@ -318,6 +318,7 @@ class WorkerSignals(QObject):
     finished = Signal(str, object)
     failed = Signal(str, str)
     dotnet_missing = Signal(str, str, str, str)
+    update_available = Signal(str, str)
 
 
 class TaskWorker(QRunnable):
@@ -703,6 +704,7 @@ class KizilApp(QMainWindow):
         self.signals.finished.connect(self._on_result_dispatch)
         self.signals.failed.connect(self._on_failed_dispatch)
         self.signals.dotnet_missing.connect(self._on_dotnet_missing)
+        self.signals.update_available.connect(self._on_update_available)
         self._quit_requested = False
         self._tray_single_timer = QTimer(self)
         self._tray_single_timer.setSingleShot(True)
@@ -924,6 +926,29 @@ class KizilApp(QMainWindow):
     def _startup_tasks(self):
         self._startup_admin_hint()
         self._check_dotnet_at_startup()
+        if self.s.get("check_app_updates", True):
+            def app_task(log):
+                try:
+                    res = appupdate.check_latest(timeout=20)
+                    latest = str(res.get("latest") or "").strip()
+                    url = str(res.get("url") or appupdate.RELEASES_URL).strip()
+                    if latest and appupdate.is_newer(latest, __version__):
+                        skip = str(self.s.get("app_update_skip_version") or "").strip()
+                        if skip and not appupdate.is_newer(latest, skip):
+                            log("KizilBypass %s уже доступен, но вы выбрали «Пропустить эту версию». Ссылка: %s" % (latest, url))
+                            return {"latest": latest, "url": url, "skipped": True}
+                        log("Доступна новая версия KizilBypass %s (установлена v%s). Релиз: %s" % (latest, __version__, url))
+                        try:
+                            self.signals.update_available.emit(latest, url)
+                        except Exception:
+                            pass
+                        return {"latest": latest, "url": url, "prompted": True}
+                    log("KizilBypass актуален: установлена v%s, последняя на GitHub %s" % (__version__, latest or "?"))
+                    return {"latest": latest, "url": url}
+                except Exception as exc:
+                    log("Проверка обновления KizilBypass пропущена: %s" % str(exc)[:400])
+                    return {"error": str(exc)[:400]}
+            self._run_bg("app_update", app_task)
         if self.s.get("check_updates", True):
             def task(log):
                 try:
@@ -3812,6 +3837,58 @@ class KizilApp(QMainWindow):
     @Slot(str, object)
     def _on_result_dispatch(self, name, val):
         self._on_result(name, val)
+
+    @Slot(str, str)
+    def _on_update_available(self, latest, url):
+        latest = str(latest or "").strip()
+        url = str(url or appupdate.RELEASES_URL).strip()
+        if not latest:
+            return
+        if getattr(self, "_update_dialog_shown", False):
+            return
+        self._update_dialog_shown = True
+        try:
+            self.s["app_update_last_seen"] = latest
+        except Exception:
+            pass
+        try:
+            repo_url = appupdate.REPO_URL
+            box = QMessageBox(self)
+            box.setWindowTitle("Доступно обновление KizilBypass")
+            box.setIcon(QMessageBox.Information)
+            box.setText("Доступна новая версия KizilBypass %s. Установлена v%s." % (latest, __version__))
+            box.setInformativeText("Скачайте новый KizilBypass.exe на странице релиза GitHub и замените старый файл. Текущее соединение и настройки WireSock/Zapret при этом не должны пострадать, но приложение перед заменой лучше закрыть.")
+            btn_open = box.addButton("Открыть релиз", QMessageBox.AcceptRole)
+            btn_skip = box.addButton("Пропустить эту версию", QMessageBox.RejectRole)
+            box.addButton("Позже", QMessageBox.RejectRole)
+            box.setDefaultButton(btn_open)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is btn_open:
+                try:
+                    QDesktopServices.openUrl(QUrl(url))
+                except Exception as exc:
+                    self._append_log("Не удалось открыть релиз автоматически: %s. Ссылка: %s" % (exc, url))
+            elif clicked is btn_skip:
+                try:
+                    self.s["app_update_skip_version"] = latest
+                    settings_mod.save(self.s)
+                    self._append_log("Проверка обновлений: версия %s пропущена пользователем." % latest)
+                    return
+                except Exception:
+                    pass
+            try:
+                settings_mod.save(self.s)
+            except Exception:
+                pass
+            self._append_log("Проверка обновлений: доступна %s, релиз: %s (репозиторий: %s)" % (latest, url, repo_url))
+        except Exception as exc:
+            try:
+                self._append_log("Проверка обновлений: не удалось показать диалог: %s" % str(exc)[:300])
+            except Exception:
+                pass
+        finally:
+            self._update_dialog_shown = False
 
     @Slot(str, str, str, str)
     def _on_dotnet_missing(self, name, message, url, required):

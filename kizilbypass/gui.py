@@ -6,12 +6,13 @@ import re
 import sys
 import threading
 import traceback
+import webbrowser
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import __app_name__, __version__, diag, goodcheck, paths, settings as settings_mod
-from . import bootstrap, combined, warp, wiresock, zapret_mgr
+from . import appupdate, bootstrap, combined, warp, wiresock, zapret_mgr
 from .util import is_admin, open_path, physical_default_ipv4, process_running, relaunch_admin
 
 
@@ -708,6 +709,21 @@ class App:
             messagebox.showerror(__app_name__, str(exc))
 
     def _startup_tasks(self):
+        if self.s.get("check_app_updates", True):
+            def app_task(log):
+                try:
+                    res = appupdate.check_latest(timeout=20)
+                    latest = str(res.get("latest") or "").strip()
+                    url = str(res.get("url") or appupdate.RELEASES_URL).strip()
+                    if latest and appupdate.is_newer(latest, __version__):
+                        log("Доступна новая версия KizilBypass %s (установлена v%s). Релиз: %s" % (latest, __version__, url))
+                        return {"latest": latest, "url": url, "newer": True}
+                    log("KizilBypass актуален: установлена v%s, последняя на GitHub %s" % (__version__, latest or "?"))
+                    return {"latest": latest, "url": url}
+                except Exception as exc:
+                    log("Проверка обновления KizilBypass пропущена: %s" % str(exc)[:400])
+                    return {"error": str(exc)[:400]}
+            self._run_bg("app_update", app_task)
         if self.s.get("check_updates", True):
             def task(log):
                 try:
@@ -2464,6 +2480,40 @@ class App:
             pass
 
     def _on_result(self, name, val):
+        if name == "app_update":
+            try:
+                res = val if isinstance(val, dict) else {}
+                latest = str(res.get("latest") or "").strip()
+                url = str(res.get("url") or appupdate.RELEASES_URL).strip()
+                if latest and res.get("newer"):
+                    self.s["app_update_last_seen"] = latest
+                    skip = str(self.s.get("app_update_skip_version") or "").strip()
+                    if skip and not appupdate.is_newer(latest, skip):
+                        self._log("KizilBypass %s уже доступен, но вы выбрали «Пропустить эту версию». Ссылка: %s" % (latest, url))
+                        return
+                    choice = messagebox.askyesno(
+                        "Доступно обновление KizilBypass",
+                        "Доступна новая версия KizilBypass %s. Установлена v%s." % (latest, __version__),
+                    )
+                    if choice:
+                        try:
+                            webbrowser.open(url)
+                        except Exception as exc:
+                            self._log("Не удалось открыть релиз автоматически: %s. Ссылка: %s" % (exc, url))
+                    else:
+                        if messagebox.askyesno("Пропустить эту версию?", "Больше не предлагать версию %s?" % latest):
+                            self.s["app_update_skip_version"] = latest
+                            settings_mod.save(self.s)
+                            self._log("Проверка обновлений: версия %s пропущена пользователем." % latest)
+                            return
+                    self.s["app_update_last_seen"] = latest
+                    settings_mod.save(self.s)
+            except Exception as exc:
+                try:
+                    self._log("Проверка обновлений: не удалось показать диалог: %s" % str(exc)[:300])
+                except Exception:
+                    pass
+            return
         if name in ("zapret_start", "zapret_install", "zapret_remove"):
             self._refresh_status()
         elif name in ("ipset_cycle", "ipset_update"):
