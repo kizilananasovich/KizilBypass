@@ -410,7 +410,7 @@ def _check(text, checked=False):
 class ExclusionsDialog(QDialog):
     """Окно исключений KizilBypass: слева URL/сайты, справа процессы."""
 
-    def __init__(self, parent, urls_text: str, apps_text: str):
+    def __init__(self, parent, urls_text: str, apps_text: str, tun_apps_text: str = "", tun_ips_text: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Исключения KizilBypass")
         self.setModal(True)
@@ -461,6 +461,45 @@ class ExclusionsDialog(QDialog):
         app_row.addWidget(_btn("Добавить", self._add_app))
         right.addLayout(app_row)
         right.addWidget(_btn("Удалить выбранный процесс", self._remove_app))
+        tun_box = _panel("ЭКСПЕРИМЕНТАЛЬНО: выборочный TUN (только выбранное)", self)
+        tun_layout = QVBoxLayout(tun_box)
+        tun_hint = QLabel("БЕСПЛАТНЫЕ туннели не выдерживают трафик всего компьютера. Используйте на свой риск. В TUN уйдут только процессы и IP/домены ниже. Всё остальное пойдёт напрямую и не нагрузит бесплатный узел. Если список пуст, TUN ничего не будет туннелировать.")
+        tun_hint.setWordWrap(True)
+        tun_hint.setObjectName("muted")
+        tun_layout.addWidget(tun_hint)
+        tun_cols = QHBoxLayout()
+        tun_layout.addLayout(tun_cols)
+        tun_left = QVBoxLayout()
+        tun_cols.addLayout(tun_left, 1)
+        tun_left.addWidget(QLabel("Процессы в TUN"))
+        self.tun_app_list = QListWidget()
+        for item in exclusions.split_apps(tun_apps_text):
+            self.tun_app_list.addItem(item)
+        tun_left.addWidget(self.tun_app_list, 1)
+        tun_app_row = QHBoxLayout()
+        self.tun_app_edit = QLineEdit()
+        self.tun_app_edit.setPlaceholderText("firefox.exe или C:\\Games\\game.exe")
+        self.tun_app_edit.returnPressed.connect(self._add_tun_app)
+        tun_app_row.addWidget(self.tun_app_edit, 1)
+        tun_app_row.addWidget(_btn("Добавить", self._add_tun_app))
+        tun_left.addLayout(tun_app_row)
+        tun_left.addWidget(_btn("Удалить выбранный процесс", self._remove_tun_app))
+        tun_right = QVBoxLayout()
+        tun_cols.addLayout(tun_right, 1)
+        tun_right.addWidget(QLabel("IP, подсети и домены в TUN"))
+        self.tun_ip_list = QListWidget()
+        for item in exclusions.split_urls(tun_ips_text):
+            self.tun_ip_list.addItem(item)
+        tun_right.addWidget(self.tun_ip_list, 1)
+        tun_ip_row = QHBoxLayout()
+        self.tun_ip_edit = QLineEdit()
+        self.tun_ip_edit.setPlaceholderText("1.2.3.4, 1.2.3.0/24 или example.com")
+        self.tun_ip_edit.returnPressed.connect(self._add_tun_ip)
+        tun_ip_row.addWidget(self.tun_ip_edit, 1)
+        tun_ip_row.addWidget(_btn("Добавить", self._add_tun_ip))
+        tun_right.addLayout(tun_ip_row)
+        tun_right.addWidget(_btn("Удалить выбранный IP/домен", self._remove_tun_ip))
+        root.addWidget(tun_box)
         self.apply_ws_check = _check("Сразу записать процессы в WireSock (DisallowedApps) и перезапустить службы", False)
         root.addWidget(self.apply_ws_check)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -515,11 +554,38 @@ class ExclusionsDialog(QDialog):
             if not exists:
                 self.app_list.addItem(item)
 
+    def _add_tun_app(self):
+        for item in exclusions.split_apps(self.tun_app_edit.text()):
+            exists = any(self.tun_app_list.item(i).text().lower() == item.lower() for i in range(self.tun_app_list.count()))
+            if not exists:
+                self.tun_app_list.addItem(item)
+        self.tun_app_edit.clear()
+
+    def _remove_tun_app(self):
+        for item in self.tun_app_list.selectedItems():
+            self.tun_app_list.takeItem(self.tun_app_list.row(item))
+
+    def _add_tun_ip(self):
+        for item in exclusions.split_urls(self.tun_ip_edit.text()):
+            if not self.tun_ip_list.findItems(item, Qt.MatchExactly):
+                self.tun_ip_list.addItem(item)
+        self.tun_ip_edit.clear()
+
+    def _remove_tun_ip(self):
+        for item in self.tun_ip_list.selectedItems():
+            self.tun_ip_list.takeItem(self.tun_ip_list.row(item))
+
     def urls_value(self) -> str:
         return exclusions.join_urls([self.url_list.item(i).text() for i in range(self.url_list.count())])
 
     def apps_value(self) -> str:
         return exclusions.join_apps([self.app_list.item(i).text() for i in range(self.app_list.count())])
+
+    def tun_apps_value(self) -> str:
+        return exclusions.join_apps([self.tun_app_list.item(i).text() for i in range(self.tun_app_list.count())])
+
+    def tun_ips_value(self) -> str:
+        return exclusions.join_urls([self.tun_ip_list.item(i).text() for i in range(self.tun_ip_list.count())])
 
 
 class KizilApp(QMainWindow):
@@ -1201,8 +1267,8 @@ class KizilApp(QMainWindow):
         self.simple_geo_combo.setToolTip("Страна выхода для приложений через прокси. После включения заданного прокси SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в браузере или программе сайты и сервисы будут видеть эту страну.")
         self.simple_geo_combo.currentTextChanged.connect(lambda _t: self._simple_geo_collect())
         wh.addWidget(self.simple_geo_combo)
-        self.simple_geo_mode_combo = _combo(["Прокси", "TUN вся система"], current="TUN вся система" if str(self.s.get("geo_mode") or "socks").lower() == "tun" else "Прокси")
-        self.simple_geo_mode_combo.setToolTip("Прокси: только приложения с SOCKS5 127.0.0.1:2080. TUN вся система: поднимает группу из 3 узлов страны с автопереключением и watchdog. При полной потере группы sing-box останавливается и маршруты возвращаются WireSock. Нужен запуск от администратора.")
+        self.simple_geo_mode_combo = _combo(["Прокси", "TUN выборочный (эксперимент)"], current="TUN выборочный (эксперимент)" if str(self.s.get("geo_mode") or "socks").lower() == "tun" else "Прокси")
+        self.simple_geo_mode_combo.setToolTip("Прокси: только приложения с SOCKS5 127.0.0.1:2080. TUN выборочный (эксперимент): в туннель идут только процессы и IP из окна исключений. Остальное напрямую. Бесплатные туннели слабые, используйте на свой риск. Нужен запуск от администратора.")
         self.simple_geo_mode_combo.currentTextChanged.connect(lambda _t: self._simple_geo_collect())
         wh.addWidget(self.simple_geo_mode_combo)
         self.btn_simple_geo = _btn("Регион: RU", self._simple_geo_toggle)
@@ -1275,16 +1341,20 @@ class KizilApp(QMainWindow):
             pass
 
     def _open_exclusions_dialog(self):
-        dlg = ExclusionsDialog(self, str(self.s.get("excl_urls") or ""), str(self.s.get("excl_apps") or ""))
+        dlg = ExclusionsDialog(self, str(self.s.get("excl_urls") or ""), str(self.s.get("excl_apps") or ""), str(self.s.get("tun_apps") or ""), str(self.s.get("tun_ips") or ""))
         if dlg.exec() != QDialog.Accepted:
             return
         self.s["excl_urls"] = dlg.urls_value()
         self.s["excl_apps"] = dlg.apps_value()
+        self.s["tun_apps"] = dlg.tun_apps_value()
+        self.s["tun_ips"] = dlg.tun_ips_value()
         settings_mod.save(self.s)
         self._simple_excl_paint()
         urls_n = len(exclusions.split_urls(self.s["excl_urls"]))
         apps_n = len(exclusions.split_apps(self.s["excl_apps"]))
-        self._simple_set_status("Исключения сохранены: сайтов %d, процессов %d. Zapret применит URL при следующем включении обхода." % (urls_n, apps_n))
+        tun_apps_n = len(exclusions.split_apps(self.s.get("tun_apps") or ""))
+        tun_ips_n = len(exclusions.split_urls(self.s.get("tun_ips") or ""))
+        self._simple_set_status("Исключения сохранены: сайтов %d, процессов %d. В TUN выборочно: процессов %d, IP/доменов %d. Zapret применит URL при следующем включении обхода." % (urls_n, apps_n, tun_apps_n, tun_ips_n))
         snapshot = dict(self.s)
         apply_ws = bool(dlg.apply_ws_check.isChecked())
         def task(log):
@@ -2947,7 +3017,7 @@ class KizilApp(QMainWindow):
         box = _panel("Автономный регион без VPS (sing-box, публичные подписки)", f)
         lay.addWidget(box)
         bl = QVBoxLayout(box)
-        hint = QLabel("WARP страну не меняет: сайты видят RU при любом endpoint. Этот слой поднимает sing-box поверх текущей сети и даёт страневый выход. Режим Прокси: задайте SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в приложении. Режим TUN: группа из 3 узлов страны с автопереключением urltest и watchdog. При смерти всех узлов watchdog останавливает sing-box и маршруты возвращает WireSock. TUN требует администратора.")
+        hint = QLabel("WARP страну не меняет: сайты видят RU при любом endpoint. Этот слой поднимает sing-box поверх текущей сети и даёт страневый выход. Режим Прокси: задайте SOCKS5 127.0.0.1:2080 или HTTP 127.0.0.1:2081 в приложении. Режим TUN выборочный (эксперимент): в туннель идут только процессы и IP/домены из окна «Настроить исключения». Остальной трафик идёт напрямую. Бесплатные туннели слабые и не выдерживают трафик всего компьютера. Используйте на свой риск. TUN требует администратора.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         bl.addWidget(hint)
@@ -2960,8 +3030,8 @@ class KizilApp(QMainWindow):
         self.geo_max_edit = _line(str(self.s.get("geo_max_nodes") or 12), 70)
         self.geo_socks_check = _check("Оставлять SOCKS и HTTP прокси", bool(self.s.get("geo_socks_enabled", True)))
         self.geo_socks_check.toggled.connect(lambda _v: self._geo_collect())
-        self.geo_mode_combo = _combo(["Прокси", "TUN вся система"], current="TUN вся система" if str(self.s.get("geo_mode") or "socks").lower() == "tun" else "Прокси")
-        self.geo_mode_combo.setToolTip("TUN вся система: группа из 3 узлов страны, urltest каждые 30 секунд, без strict_route. Watchdog при полной потере группы останавливает sing-box.")
+        self.geo_mode_combo = _combo(["Прокси", "TUN выборочный (эксперимент)"], current="TUN выборочный (эксперимент)" if str(self.s.get("geo_mode") or "socks").lower() == "tun" else "Прокси")
+        self.geo_mode_combo.setToolTip("TUN выборочный (эксперимент): группа из 3 узлов страны, urltest каждые 30 секунд, без strict_route. В туннель идут только выбранные процессы и IP из окна исключений. Остальное напрямую.")
         self.geo_mode_combo.currentTextChanged.connect(lambda _t: self._geo_collect())
         bl.addWidget(_row([QLabel("Страна выхода:"), self.geo_country_combo, QLabel("Пробовать узлов:"), self.geo_max_edit]))
         bl.addWidget(_row([QLabel("Режим:"), self.geo_mode_combo, self.geo_socks_check]))
@@ -3106,7 +3176,7 @@ class KizilApp(QMainWindow):
             self.s["geo_mode"] = self._geo_mode_value("manual")
             try:
                 if hasattr(self, "simple_geo_mode_combo"):
-                    want_mode = "TUN вся система" if self.s["geo_mode"] == "tun" else "Прокси"
+                    want_mode = "TUN выборочный (эксперимент)" if self.s["geo_mode"] == "tun" else "Прокси"
                     if self.simple_geo_mode_combo.currentText() != want_mode:
                         self.simple_geo_mode_combo.setCurrentText(want_mode)
             except Exception:

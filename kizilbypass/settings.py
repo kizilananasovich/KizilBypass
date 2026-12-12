@@ -48,6 +48,8 @@ DEFAULTS = {
     "geo_last_loc": "",
     "excl_urls": "",
     "excl_apps": "",
+    "tun_apps": "",
+    "tun_ips": "",
     "ws_log_level": "info",
     "ws_lac": False,
     "ws_network_lock": "",

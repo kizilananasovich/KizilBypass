@@ -396,6 +396,33 @@ def existing_exclusions(settings=None) -> dict:
     return {"urls": urls, "apps": apps, "snapshot": snap}
 
 
+def tun_selective_rules(settings) -> list:
+    """Правила выборочного TUN: только выбранные цели идут в geo-auto.
+
+    Возвращает правила маршрута В порядке применения. Сюда входят:
+    исключения наружу первыми, потом выбранные пользователем процессы
+    и IP/подсети в туннель. Остальной трафик вызывающий код ведёт
+    напрямую, а не в final туннеля.
+    """
+    s = settings or {}
+    rules = []
+    rules.extend(singbox_rules(s))
+    procs = []
+    for item in split_apps(s.get("tun_apps") or ""):
+        name = item.replace("\\", "/").rstrip("/").split("/")[-1].strip()
+        if name and name not in procs:
+            procs.append(name)
+    if procs:
+        rules.append({"process_name": procs, "outbound": "geo-auto"})
+    ip_items = ips(s.get("tun_ips") or "")
+    if ip_items:
+        rules.append({"ip_cidr": ip_items, "outbound": "geo-auto"})
+    dom_items = domains(s.get("tun_ips") or "")
+    if dom_items:
+        rules.append({"domain_suffix": dom_items, "outbound": "geo-auto"})
+    return rules
+
+
 def singbox_rules(settings) -> list:
     s = settings or {}
     rules = []

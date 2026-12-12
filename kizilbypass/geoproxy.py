@@ -124,12 +124,12 @@ def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = Fa
     """SOCKS конфиг или безопасный TUN конфиг.
 
     tun=False: один outbound + локальные SOCKS5 и HTTP inbound.
-    tun=True: группа urltest из нескольких проверенных узлов страны,
-    TUN inbound без strict_route, final на urltest группу. Direct
-    добавлен только для локальных сетей, не как fallback для интернета:
-    интернет при смерти всех узлов не идёт напрямую, watchdog в
-    GeoProxyProcess ловит потерю группы и останавливает sing-box,
-    маршруты Windows возвращаются WireSock модулем не трогая.
+    tun=True: экспериментальный выборочный TUN. Группа urltest из
+    нескольких проверенных узлов страны принимает только трафик
+    выбранных пользователем процессов, IP, подсетей и доменов из
+    excl_rules/tun_selective правил. Остальной трафик идёт напрямую
+    и не нагружает бесплатный туннель. Watchdog в GeoProxyProcess
+    ловит потерю группы и останавливает sing-box.
     """
     obs = _clean_outbounds([outbound] + list(extra_outbounds or []))
     if not obs:
@@ -169,19 +169,22 @@ def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = Fa
     })
     direct = {"type": "direct", "tag": "direct"}
     rules = []
-    # Исключения пользователя идут первыми: сайт или процесс выходит напрямую.
+    # Порядок важен: сначала sniff для process/domain правил, потом
+    # исключения наружу, потом выборочные цели в туннель. Всё, что не
+    # попало ни в одно правило, уходит напрямую через final=direct и
+    # не нагружает бесплатный узел.
+    rules.append({"inbound": ["geo-tun"], "action": "sniff"})
     for rule in (excl_rules or []):
-        if isinstance(rule, dict) and rule.get("outbound") == "direct":
+        if isinstance(rule, dict) and rule.get("outbound") in ("direct", "geo-auto"):
             rules.append(copy.deepcopy(rule))
     rules.append({"ip_is_private": True, "outbound": "direct"})
-    rules.append({"inbound": ["geo-tun"], "action": "sniff"})
     return {
         "log": {"level": "error"},
         "inbounds": inbounds,
         "outbounds": obs + [group, direct],
         "route": {
             "auto_detect_interface": True,
-            "final": "geo-auto",
+            "final": "direct",
             "rules": rules,
         },
     }
@@ -437,11 +440,11 @@ class GeoProxyProcess:
         extra = [ob for ob, _tr in found[1:]]
         try:
             from . import exclusions as _excl
-            excl_rules = _excl.singbox_rules(settings or {})
+            excl_rules = _excl.tun_selective_rules(settings or {})
         except Exception:
             excl_rules = []
         if excl_rules:
-            log("Гео-выход %s TUN: правил исключений %d" % (code, len(excl_rules)))
+            log("Гео-выход %s TUN ЭКСПЕРИМЕНТАЛЬНЫЙ выборочный: правил маршрутизации %d" % (code, len(excl_rules)))
         log("Гео-выход %s TUN: запускаю TUN на группе из %d узлов" % (code, len(found)))
         self.stop(log=log)
         tun_ok = False
