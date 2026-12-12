@@ -140,6 +140,42 @@ def check_conflicts(settings, resolved, ws_profile="", endpoint=None,
     return out
 
 
+def _prestart_stop_all(log, manual_stop=None, manual_running=None, quiet=False):
+    """Предстартовая зачистка перед включением VPN и перед probe.
+
+    Сначала останавливается Zapret в обоих формах: ручной winws2 и
+    служба Windows. Потом отключается текущий туннель WireSock,
+    но только если CLI реально видит подключение: disconnect на
+    отключённом WireSock висит до таймаута и вешает операцию.
+    Службы Windows при этом не останавливаются и не переустанавливаются.
+    """
+    moved = False
+    try:
+        if _stop_zapret(log, manual_stop, manual_running, quiet=quiet):
+            moved = True
+            if not quiet:
+                log("Предстарт: Zapret остановлен (ручной процесс и служба)")
+    except Exception as exc:
+        log("Предстарт: остановка Zapret: %s" % str(exc)[:220])
+    try:
+        connected = bool(wiresock.is_connected())
+    except Exception as exc:
+        log("Предстарт: проверка WireSock не удалась (%s) — туннель не трогаю" % str(exc)[:220])
+        return moved
+    if connected:
+        try:
+            out = wiresock.disconnect()
+            if out:
+                log("Предстарт: WireSock отключён: %s" % str(out)[:220])
+            moved = True
+        except Exception as exc:
+            log("Предстарт: отключение WireSock: %s" % str(exc)[:220])
+        time.sleep(1)
+    elif not quiet:
+        log("Предстарт: WireSock не подключён, disconnect не нужен")
+    return moved
+
+
 def _stop_zapret(log, manual_stop=None, manual_running=None, quiet=False):
     moved = False
     try:
@@ -297,6 +333,7 @@ def start_combined(log, settings, resolved, ws_profile="", ws_opts=None,
         log("ВНИМАНИЕ (объединённый режим): " + w)
     result = {"conflicts": conflicts}
     log("Объединённый запуск: %s (Zapret mode=%s)" % (describe_resolved(resolved), zapret_mode or "auto"))
+    _prestart_stop_all(log, manual_stop=manual_stop, manual_running=manual_running)
     try:
         excl = exclusions.apply_to_zapret(settings or {}, log=log)
         result["exclusions"] = excl
@@ -658,6 +695,7 @@ def probe_matrix(log, settings, ws_profile, candidates,
     results = {}
     iso_snap = None
     try:
+        _prestart_stop_all(log, manual_stop=manual_stop, manual_running=manual_running)
         # Изоляция через виртуальный адаптер + per-app split: туннель
         # теста не перехватывает весь ПК, а только тестовый curl.
         # Работает везде (прозрачный LWF и Virtual Adapter) — один
