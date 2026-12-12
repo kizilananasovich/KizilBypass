@@ -2821,6 +2821,21 @@ class KizilApp(QMainWindow):
         except Exception:
             pass
 
+    def _geo_require_admin_for_tun(self, source=None):
+        try:
+            if self._geo_mode_value(source) == "tun" and not is_admin():
+                msg = "TUN не включился: нужен запуск от администратора. Нажмите Режим админа в шапке, приложение перезапустится с правами администратора, потом включите регион снова."
+                self._simple_set_status(msg)
+                try:
+                    self.geo_status_label.setText(msg)
+                except Exception:
+                    pass
+                self._log("Гео-выход TUN: отказ без администратора")
+                return False
+        except Exception:
+            pass
+        return True
+
     def _simple_geo_toggle(self):
         try:
             if getattr(self, "_geo_busy", False):
@@ -2829,9 +2844,11 @@ class KizilApp(QMainWindow):
                 self._geo_stop()
             else:
                 self._simple_geo_collect()
+                if not self._geo_require_admin_for_tun("simple"):
+                    return
                 country = self._simple_geo_code()
                 mx = int(self.s.get("geo_max_nodes") or 12)
-                tun = self._geo_mode_value() == "tun"
+                tun = self._geo_mode_value("simple") == "tun"
                 tif = str(self.s.get("geo_tun_interface") or "KizilTun")
                 self._geo_busy = True
                 self._simple_geo_paint()
@@ -2881,9 +2898,13 @@ class KizilApp(QMainWindow):
         if getattr(self, "_geo_busy", False):
             return
         self._geo_collect()
+        if not self._geo_require_admin_for_tun("manual"):
+            return
+        if hasattr(self, "geo_status_label"):
+            pass
         country = self._geo_country_code()
         mx = int(self.s.get("geo_max_nodes") or 12)
-        tun = self._geo_mode_value() == "tun"
+        tun = self._geo_mode_value("manual") == "tun"
         tif = str(self.s.get("geo_tun_interface") or "KizilTun")
         self._geo_busy = True
         self._simple_geo_paint()
@@ -3136,6 +3157,18 @@ class KizilApp(QMainWindow):
                 if name == "geo_stop":
                     self.geo_status_label.setText("Гео-выход выключен")
                     self._simple_geo_paint()
+                elif name == "geo_start" and not self.geo_proc.is_running():
+                    tail = ""
+                    try:
+                        tail = self.geo_proc.read_log_tail()
+                    except Exception:
+                        tail = ""
+                    msg = "Регион не поднялся: sing-box завершился. См. лог приложения момент TUN и файл geoexit/sing-box.log в папке данных."
+                    if tail:
+                        msg += " Хвост: " + tail.replace(chr(10), " | ")[:900]
+                    self.geo_status_label.setText(msg)
+                    self._simple_set_status(msg)
+                    self._simple_geo_paint()
                 elif name == "geo_check" and not res.get("running"):
                     self.geo_status_label.setText("Гео-выход не запущен")
                 elif res.get("loc"):
@@ -3188,7 +3221,14 @@ class KizilApp(QMainWindow):
         if name.startswith("geo_"):
             self._geo_busy = False
             try:
-                self.geo_status_label.setText("Ошибка гео-выхода - см. лог")
+                tail = ""
+                try:
+                    tail = self.geo_proc.read_log_tail()
+                except Exception:
+                    tail = ""
+                err_msg = "Ошибка гео-выхода: " + (tail.replace(chr(10), " | ")[:1200] if tail else "см. лог приложения и geoexit/sing-box.log")
+                self.geo_status_label.setText(err_msg)
+                self._simple_set_status(err_msg)
                 self._simple_set_status("Ошибка региона - см. лог")
                 self._simple_geo_paint()
             except Exception:

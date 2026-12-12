@@ -135,6 +135,24 @@ def build_config(outbound: dict, socks_port: int, http_port: int, tun: bool = Fa
     }
 
 
+def tun_adapter_present(interface_name: str = "KizilTun") -> bool:
+    """Есть ли в системе TUN адаптер. Только чтение: route print и ipconfig."""
+    name = (interface_name or "KizilTun").lower()
+    try:
+        rc, out, _err = run_capture(["route", "print"], timeout=15)
+        if rc == 0 and name in (out or "").lower():
+            return True
+    except Exception:
+        pass
+    try:
+        rc, out, _err = run_capture(["ipconfig", "/all"], timeout=15)
+        if rc == 0 and name in (out or "").lower():
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def check_config(cfg_path: Path) -> bool:
     exe = singbox_exe()
     if not exe.exists():
@@ -176,6 +194,8 @@ class GeoProxyProcess:
         self.loc = ""
         self.mode = "socks"
         self.tun_interface = "KizilTun"
+        self._log_fh = None
+        self._log_path = None
 
     def is_running(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
@@ -192,21 +212,53 @@ class GeoProxyProcess:
                     pass
             self.proc = None
             log("Гео-выход: sing-box остановлен")
+        self._close_log()
+
+    def _open_log(self):
+        self._close_log()
+        try:
+            p = geo_dir() / "sing-box.log"
+            self._log_path = p
+            self._log_fh = open(p, "ab", buffering=0)
+            return self._log_fh
+        except Exception:
+            return subprocess.DEVNULL
+
+    def _close_log(self):
+        try:
+            if self._log_fh is not None:
+                self._log_fh.close()
+        except Exception:
+            pass
+        self._log_fh = None
+
+    def read_log_tail(self, max_chars: int = 3000) -> str:
+        try:
+            p = self._log_path or (geo_dir() / "sing-box.log")
+            if p.exists():
+                data = p.read_bytes()[-8000:].decode("utf-8", errors="replace")
+                return data[-max_chars:].strip()
+        except Exception:
+            pass
+        return ""
 
     def _spawn(self, outbound: dict, country: str, socks_port: int, http_port: int, log, tun: bool = False, tun_interface: str = "KizilTun"):
         exe = singbox_exe()
         if not exe.exists():
             raise RuntimeError("sing-box.exe не найден: %s" % exe)
         cfg = build_config(outbound, socks_port, http_port, tun=tun, tun_interface=tun_interface)
+        if tun:
+            cfg["log"] = {"level": "info", "output": str(geo_dir() / "sing-box.log"), "timestamp": True}
         geo_dir()
         cfg_path = geo_dir() / "active.json"
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
         if not check_config(cfg_path):
             raise RuntimeError("sing-box отклонил конфиг узла %s" % outbound.get("tag"))
         self.stop(log=log)
+        log_fh = self._open_log()
         self.proc = subprocess.Popen(
             [str(exe), "run", "-c", str(cfg_path)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **hidden_kwargs(),
+            stdout=log_fh, stderr=subprocess.STDOUT, **hidden_kwargs(),
         )
         self.cfg_path = cfg_path
         self.socks_port = int(socks_port)
@@ -249,8 +301,27 @@ class GeoProxyProcess:
                 if tun:
                     log("Гео-выход %s: узел %s живой, перезапускаю его в TUN режиме" % (code, tag))
                     self.stop(log=log)
-                    if not self._spawn(ob, code, socks_port, http_port, log, tun=True, tun_interface=tun_interface):
-                        raise RuntimeError("Гео-выход %s: sing-box не поднял TUN на узле %s" % (code, tag))
+                    tun_ok = False
+                    last_tail = ""
+                    for attempt in range(1, 4):
+                        if self._spawn(ob, code, socks_port, http_port, log, tun=True, tun_interface=tun_interface):
+                            time.sleep(1.5)
+                            if self.is_running() and tun_adapter_present(tun_interface):
+                                tun_ok = True
+                                break
+                            if self.is_running():
+                                log("Гео-выход %s TUN попытка %d: sing-box жив, но адаптер %s не появился в системе" % (code, attempt, tun_interface))
+                        last_tail = self.read_log_tail()
+                        if last_tail:
+                            log("Гео-выход %s TUN попытка %d хвост sing-box.log: %s" % (code, attempt, last_tail.replace(chr(10), " | ")[:1200]))
+                        self.stop(log=log)
+                        time.sleep(1.0)
+                    if not tun_ok:
+                        tail = self.read_log_tail()
+                        msg = "Гео-выход %s: sing-box не поднял TUN на узле %s после 3 попыток" % (code, tag)
+                        if tail:
+                            msg += ". Хвост лога: " + tail.replace(chr(10), " | ")[:1500]
+                        raise RuntimeError(msg)
                     return {"country": code, "loc": loc, "ip": tr.get("ip") or "", "colo": tr.get("colo") or "",
                             "tag": tag, "socks": "127.0.0.1:%d" % socks_port, "http": "127.0.0.1:%d" % http_port,
                             "socks_port": socks_port, "http_port": http_port, "tried": tried, "mode": "tun", "tun_interface": tun_interface or "KizilTun"}
