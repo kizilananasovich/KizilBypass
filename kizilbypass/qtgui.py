@@ -239,8 +239,12 @@ class PowerSwitch(QWidget):
 
         if fruit > 0.02:
             # Плод ананаса: золотое тело, ромбовидная кожура, корона.
+            # Высота ограничена доступным местом виджета: корона занимает
+            # верхние 52 px, почва внизу. Без этого ограничения при
+            # промежуточном росте плод уходил за край виджета и обрезался.
             bw = 26 + 74 * fruit
-            bh = 24 + 104 * fruit
+            max_bh = max(24.0, soil_y - 58.0)
+            bh = min(24 + 104 * fruit, max_bh)
             bx, by = cx - bw / 2.0, soil_y - 4 - bh
             from PySide6.QtGui import QLinearGradient
             grad = QLinearGradient(bx, by, bx, by + bh)
@@ -279,14 +283,16 @@ class PowerSwitch(QWidget):
             p.setPen(QColor("#9A6A24" if not err else "#6E5F43"))
             p.setBrush(Qt.NoBrush)
             p.drawPath(body)
-            # Корона: три-четыре зелёных пера из макушки.
+            # Корона: три-четыре зелёных пера из макушки. Длина ограничена
+            # местом до верха виджета, чтобы перья не уезжали за край.
             if fruit > 0.30:
                 cs = smooth((fruit - 0.30) / 0.70)
                 ty = by + 6
-                self._leaf(p, cx, ty, 42 * cs, 15 * cs, -34 - wilt, leaf_col)
-                self._leaf(p, cx, ty, 48 * cs, 16 * cs, -10 - wilt * 0.4, leaf_col2)
-                self._leaf(p, cx, ty, 48 * cs, 16 * cs, 14 + wilt * 0.4, leaf_col)
-                self._leaf(p, cx, ty, 40 * cs, 14 * cs, 36 + wilt, leaf_col2)
+                max_leaf = max(8.0, ty - 4.0)
+                self._leaf(p, cx, ty, min(42 * cs, max_leaf), 15 * cs, -34 - wilt, leaf_col)
+                self._leaf(p, cx, ty, min(48 * cs, max_leaf), 16 * cs, -10 - wilt * 0.4, leaf_col2)
+                self._leaf(p, cx, ty, min(48 * cs, max_leaf), 16 * cs, 14 + wilt * 0.4, leaf_col)
+                self._leaf(p, cx, ty, min(40 * cs, max_leaf), 14 * cs, 36 + wilt, leaf_col2)
         p.end()
 
 
