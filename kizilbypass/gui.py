@@ -1792,7 +1792,7 @@ class App:
         ttk.Entry(opt, textvariable=self.warp_psk_var, width=22, show="*").grid(row=3, column=3, columnspan=3, sticky="we", padx=3, pady=2)
         ttk.Label(opt, text="DPI:").grid(row=4, column=0, sticky="w", padx=(0, 3), pady=2)
         self.warp_dpi_var = tk.StringVar(value=self.s.get("warp_dpi_preset") or "off")
-        dpi_combo = ttk.Combobox(opt, textvariable=self.warp_dpi_var, values=[warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns", "max_stun", "max_ru_stun")], width=20, state="readonly")
+        dpi_combo = ttk.Combobox(opt, textvariable=self.warp_dpi_var, values=[warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns", "max_stun", "max_ru_stun", "vkvideo")], width=20, state="readonly")
         dpi_combo.set(warp.DPI_PRESET_LABELS.get(self.warp_dpi_var.get(), warp.DPI_PRESET_LABELS["off"]))
         dpi_combo.grid(row=4, column=1, columnspan=2, sticky="we", padx=3, pady=2)
         ttk.Label(opt, text="маски S/J/H/Id в [Interface]").grid(row=4, column=3, columnspan=3, sticky="w", pady=2)
@@ -1818,7 +1818,7 @@ class App:
         ttk.Label(preset_row, text="DPI-пресет:").pack(side="left", padx=(0, 3))
         self.ws_dpi_preset_var = tk.StringVar(value=self.s.get("ws_dpi_preset") or "full")
         combo = ttk.Combobox(preset_row, textvariable=self.ws_dpi_preset_var,
-                             values=[warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns", "max_stun", "max_ru_stun")],
+                             values=[warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns", "max_stun", "max_ru_stun", "vkvideo")],
                              width=26, state="readonly")
         combo.pack(side="left", padx=2)
         combo.set(warp.DPI_PRESET_LABELS.get(self.ws_dpi_preset_var.get(), warp.DPI_PRESET_LABELS["full"]))
@@ -1903,7 +1903,7 @@ class App:
 
 
     # ---------- WireSock: маскировка протокола (Id/Ip/Ib) ----------
-    MASK_DOMAINS = ("vk.ru", "max.ru", "web.max.ru", "lenta.ru", "ya.ru", "yandex.ru", "mail.ru", "ok.ru", "google.com", "microsoft.com", "apple.com", "common.dot.dns.yandex.net")
+    MASK_DOMAINS = ("vk.ru", "vkvideo.ru", "max.ru", "web.max.ru", "lenta.ru", "ya.ru", "yandex.ru", "mail.ru", "ok.ru", "google.com", "microsoft.com", "apple.com", "common.dot.dns.yandex.net")
     MASK_PROTOCOLS = ("quic", "dns", "stun", "sip")
     MASK_BROWSERS = ("curl", "random", "chrome", "firefox")
 
