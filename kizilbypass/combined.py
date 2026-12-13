@@ -32,6 +32,8 @@ _PRESET_DEFS = {
     "both_general_plain": {"label": "Вместе: general.bat, WS без DPI", "zapret": "general.bat", "ws_key": "off"},
     "both_alt_masque": {"label": "Вместе: general (ALT) + WS masque", "zapret": "general (ALT).bat", "ws_key": "masque"},
     "both_yandex": {"label": "Вместе: general.bat + WS yandex_quic", "zapret": "general.bat", "ws_key": "yandex_quic"},
+    "both_max": {"label": "Вместе: general.bat + WS MAX STUN", "zapret": "general.bat", "ws_key": "max_stun"},
+    "max_only": {"label": "Только WireSock: MAX STUN (Zapret стоп)", "zapret": "off", "ws_key": "max_stun"},
 }
 PRESET_ORDER = tuple(_PRESET_DEFS.keys())
 PRESET_LABELS = {k: v["label"] for k, v in _PRESET_DEFS.items()}

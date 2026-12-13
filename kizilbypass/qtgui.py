@@ -676,7 +676,7 @@ class TrayPopup(QWidget):
 
 
 class KizilApp(QMainWindow):
-    MASK_DOMAINS = ("vk.ru", "lenta.ru", "ya.ru", "yandex.ru", "mail.ru", "ok.ru", "google.com", "microsoft.com", "apple.com", "common.dot.dns.yandex.net")
+    MASK_DOMAINS = ("vk.ru", "max.ru", "web.max.ru", "lenta.ru", "ya.ru", "yandex.ru", "mail.ru", "ok.ru", "google.com", "microsoft.com", "apple.com", "common.dot.dns.yandex.net")
     MASK_PROTOCOLS = ("quic", "dns", "stun", "sip")
     MASK_BROWSERS = ("curl", "random", "chrome", "firefox")
 
@@ -2861,7 +2861,7 @@ class KizilApp(QMainWindow):
         self.warp_dns_combo.currentTextChanged.connect(lambda _t: self._warp_dns_toggled())
         self.warp_rout_combo = _combo([warp.ROUTING_LABELS[k] for k in warp.ROUTING_PRESETS], current=warp.ROUTING_LABELS.get(self.s.get("warp_routing") or "all", warp.ROUTING_LABELS["all"]))
         self.warp_rout_combo.currentTextChanged.connect(lambda _t: self._warp_routing_toggled())
-        self.warp_dpi_combo = _combo([warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns")], current=warp.DPI_PRESET_LABELS.get(self.s.get("warp_dpi_preset") or "off", warp.DPI_PRESET_LABELS["off"]))
+        self.warp_dpi_combo = _combo([warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns", "max_stun", "max_ru_stun")], current=warp.DPI_PRESET_LABELS.get(self.s.get("warp_dpi_preset") or "off", warp.DPI_PRESET_LABELS["off"]))
         opt.addWidget(QLabel("DNS:"), 0, 0)
         opt.addWidget(self.warp_dns_combo, 0, 1)
         opt.addWidget(self.warp_dns_custom_edit, 0, 2)
@@ -3051,7 +3051,7 @@ class KizilApp(QMainWindow):
 
         lay = QVBoxLayout(parent)
         lay.setContentsMargins(10, 8, 10, 8)
-        self.ws_dpi_preset_combo = _combo([warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns")], current=warp.DPI_PRESET_LABELS.get(self.s.get("ws_dpi_preset") or "full", warp.DPI_PRESET_LABELS["full"]))
+        self.ws_dpi_preset_combo = _combo([warp.DPI_PRESET_LABELS[k] for k in ("off", "basic", "masque", "full", "light", "yandex_quic", "yandex_dns", "max_stun", "max_ru_stun")], current=warp.DPI_PRESET_LABELS.get(self.s.get("ws_dpi_preset") or "full", warp.DPI_PRESET_LABELS["full"]))
         lay.addWidget(_row([QLabel("DPI-пресет:"), self.ws_dpi_preset_combo, _btn("Применить к профилю", self._ws_dpi_apply), _btn("Прочитать DPI профиля", self._ws_dpi_read)]))
         self.ws_probe_status_label = QLabel("")
         lay.addWidget(self.ws_probe_status_label)

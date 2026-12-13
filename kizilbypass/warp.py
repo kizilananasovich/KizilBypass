@@ -95,6 +95,10 @@ DPI_PRESETS = {
     "yandex_dns": {"S1": "0", "S2": "0", "S3": "0", "S4": "0", "Jc": "4", "Jmin": "40",
     "Jmax": "70", "H1": "1", "H2": "2", "H3": "3", "H4": "4",
     "Id": "common.dot.dns.yandex.net", "Ip": "dns"},
+    # MAX/WebRTC: звонки MAX идут через WebRTC, поэтому маскировка под STUN,
+    # а не под QUIC-браузер. Домен web.max.ru резолвится и отвечает HTTPS.
+    "max_stun": {"S1": "0", "S2": "0", "S3": "0", "S4": "0", "Jc": "4", "Jmin": "40", "Jmax": "70", "H1": "1", "H2": "2", "H3": "3", "H4": "4", "Id": "web.max.ru", "Ip": "stun"},
+    "max_ru_stun": {"S1": "0", "S2": "0", "S3": "0", "S4": "0", "Jc": "4", "Jmin": "40", "Jmax": "70", "H1": "1", "H2": "2", "H3": "3", "H4": "4", "Id": "max.ru", "Ip": "stun"},
 }
 DPI_PRESET_LABELS = {
     "off": "Выкл (обычный WireGuard)",
@@ -104,8 +108,10 @@ DPI_PRESET_LABELS = {
     "light": "Лёгкий (Junk по умолчанию службы)",
     "yandex_quic": "Яндекс QUIC (ya.ru)",
     "yandex_dns": "Яндекс DNS (common.dot...)",
+    "max_stun": "MAX WebRTC (web.max.ru, STUN)",
+    "max_ru_stun": "MAX WebRTC (max.ru, STUN)",
 }
-DPI_PROBE_ORDER = ("full", "masque", "basic", "light", "off")
+DPI_PROBE_ORDER = ("full", "masque", "yandex_quic", "yandex_dns", "max_stun", "basic", "light", "off")
 
 
 def dpi_lines(preset):
