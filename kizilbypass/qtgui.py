@@ -52,7 +52,7 @@ QWidget#metalPanel { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 
 QGroupBox { background: transparent; border: 1px solid #232B38; border-radius: 8px; margin-top: 10px; padding-top: 10px; color: #9AA7B8; font-weight: 600; }
 QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #9AA7B8; }
 QLabel { color: #C7D2DE; background: transparent; }
-QLabel#headerStatus { color: #E8EEF4; font-size: 11pt; font-weight: 700; }
+QLabel#headerStatus { color: #E8EEF4; font-size: 11pt; font-weight: 700; padding: 3px 0px 4px 0px; }
 QLabel#adminLabel { color: #E8B54D; font-weight: 600; }
 QLabel#muted { color: #66738A; }
 QLabel#sectionHint { color: #66738A; }
@@ -641,7 +641,13 @@ class TrayPopup(QWidget):
         self.setMaximumWidth(380)
 
     def set_status(self, state_text: str, path_text: str):
+        # state_text может содержать rich-разметку цветной точки ● (см. _tray_status_texts)
+        if state_text and "<span" in state_text:
+            self.state_label.setTextFormat(Qt.RichText)
+        else:
+            self.state_label.setTextFormat(Qt.PlainText)
         self.state_label.setText(state_text or "…")
+        self.path_label.setTextFormat(Qt.PlainText)
         self.path_label.setText(path_text or "")
         self.adjustSize()
 
@@ -814,6 +820,9 @@ class KizilApp(QMainWindow):
         th.setContentsMargins(16, 10, 16, 6)
         self.status_label = QLabel("...")
         self.status_label.setObjectName("headerStatus")
+        self.status_label.setTextFormat(Qt.RichText)
+        self.status_label.setMinimumHeight(28)
+        self.status_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         th.addWidget(self.status_label)
         th.addStretch(1)
         self.admin_label = QLabel("")
@@ -1049,13 +1058,17 @@ class KizilApp(QMainWindow):
         if getattr(self, "simple_busy", False) or getattr(self, "simple_state", "off") == "busy":
             state = "… VPN: выполняется операция"
         elif connected:
-            state = "🟢 VPN включён"
+            state = "● VPN включён"
         else:
-            state = "🔴 VPN выключен"
+            state = "● VPN выключен"
         parts = []
         header = ""
         try:
             header = self.status_label.text().strip()
+            # RichText-шапка: text() отдаёт разметку, для трея берём plain
+            if "<" in header:
+                header = __import__("re").sub(r"<[^>]+>", "", header).strip()
+                header = header.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
         except Exception:
             header = ""
         if header:
@@ -1088,6 +1101,12 @@ class KizilApp(QMainWindow):
             if getattr(self, "tray_icon", None) is None or getattr(self, "tray_popup", None) is None:
                 return
             state_text, path_text = self._tray_status_texts()
+            # Цветная точка в попапе: эмодзи 🟢/🔴 клипятся в Qt (Segoe UI Emoji вне строкового бокса),
+            # используем увеличенный ● обычного Segoe UI в RichText.
+            if state_text.startswith("● VPN включён"):
+                state_text = '<span style="font-size:14pt;color:#34D399">●</span>' + state_text[1:]
+            elif state_text.startswith("● VPN выключен"):
+                state_text = '<span style="font-size:14pt;color:#F87171">●</span>' + state_text[1:]
             self.tray_popup.set_status(state_text, path_text)
             self.tray_popup.show_near_tray(self.tray_icon)
         except Exception:
@@ -1381,7 +1400,7 @@ class KizilApp(QMainWindow):
                 self.btn_admin.setToolTip("Перезапустить приложение с правами администратора (UAC)")
         except Exception:
             pass
-    
+
     def _elevate(self):
         try:
             if relaunch_admin():
@@ -2037,10 +2056,18 @@ class KizilApp(QMainWindow):
         return "свой (%s)" % (", ".join(sorted(keys)) or "пустой")
 
     def _format_dpi_status(self, st):
+        # Эмодзи 🟢/🔴 в QLabel клипятся (глиф Segoe UI Emoji выше строкового бокса Qt),
+        # поэтому шапка собирается RichText-ом: увеличенный цветной ● обычного Segoe UI.
+        # В tray/notification текст берётся из status_label.text() — Qt отдаст plain-text с ●.
+        import html as _html
+        def _esc(v):
+            return _html.escape(str(v))
+        def _dot(on):
+            color = "#34D399" if on else "#F87171"
+            return '<span style="font-size:16pt;color:%s">●</span>' % color
         if not isinstance(st, dict):
-            return "🔴 DPI: — | WireSock: —"
+            return "%s <b>DPI:</b> — | <b>WireSock:</b> —" % _dot(False)
         z_on = bool(st.get("z_manual") or st.get("z_proc") or (st.get("z_installed") and st.get("z_state") == "RUNNING"))
-        z_icon = "🟢" if z_on else "🔴"
         if st.get("z_error"):
             zdpi = "ошибка"
         elif st.get("z_installed") and st.get("z_state") == "RUNNING":
@@ -2077,8 +2104,8 @@ class KizilApp(QMainWindow):
         else:
             ws = "выкл"
         ws_on = bool(st.get("ws_connected") or st.get("ws_internal"))
-        ws_icon = "🟢" if ws_on else "🔴"
-        return "%s DPI Zapret: %s | DPI WireSock: %s | %s WireSock: %s" % (z_icon, zdpi, wdpi, ws_icon, ws)
+        return "%s <b>DPI Zapret:</b> %s | <b>DPI WireSock:</b> %s | %s <b>WireSock:</b> %s" % (
+            _dot(z_on), _esc(zdpi), _esc(wdpi), _dot(ws_on), _esc(ws))
 
     def _gather_status(self, strategy="", ws_profile=""):
         st = {}

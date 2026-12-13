@@ -693,7 +693,17 @@ class App:
         top = ttk.Frame(self.root, padding=(14, 10))
         top.pack(fill="x")
         self.status_var = tk.StringVar(value="...")
-        ttk.Label(top, textvariable=self.status_var, font=("Segoe UI", 12, "bold")).pack(side="left")
+        _hdr_font = ("Segoe UI", 12, "bold")
+        _hdr_frame = ttk.Frame(top)
+        _hdr_frame.pack(side="left")
+        self._hdr_dot_z = ttk.Label(_hdr_frame, text="●", font=("Segoe UI", 16, "bold"), foreground="#f87171")
+        self._hdr_dot_z.pack(side="left")
+        self._hdr_mid1_var = tk.StringVar(value="...")
+        ttk.Label(_hdr_frame, textvariable=self._hdr_mid1_var, font=_hdr_font).pack(side="left")
+        self._hdr_dot_w = ttk.Label(_hdr_frame, text="●", font=("Segoe UI", 16, "bold"), foreground="#f87171")
+        self._hdr_dot_w.pack(side="left")
+        self._hdr_mid2_var = tk.StringVar(value="")
+        ttk.Label(_hdr_frame, textvariable=self._hdr_mid2_var, font=_hdr_font).pack(side="left")
         self.admin_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.admin_var, foreground="#ffc857").pack(side="right")
         if is_admin():
@@ -901,11 +911,11 @@ class App:
                 return name
         return "свой (%s)" % (", ".join(sorted(keys)) or "пустой")
 
-    def _format_dpi_status(self, st):
-        """Заголовок слева сверху: DPI (Zapret+WireSock) и сам WireSock."""
+    def _dpi_status_parts(self, st):
+        """(zdpi, wdpi, ws, z_on, ws_on) для шапки; ● вместо эмодзи (Tk/Qt их клиппят)."""
         if not isinstance(st, dict):
-            return "DPI: — | WireSock: —"
-        # --- DPI от Zapret ---
+            return ("—", "—", "—", False, False)
+        z_on = bool(st.get("z_manual") or st.get("z_proc") or (st.get("z_installed") and st.get("z_state") == "RUNNING"))
         if st.get("z_error"):
             zdpi = "ошибка"
         elif st.get("z_installed") and st.get("z_state") == "RUNNING":
@@ -919,7 +929,6 @@ class App:
         strat = st.get("z_strategy")
         if strat and zdpi != "выкл":
             zdpi += " · " + str(strat)
-        # --- DPI от WireSock (факт из профиля, не из настроек) ---
         wdpi = st.get("ws_dpi_preset_name") or ""
         if st.get("ws_dpi_error"):
             wdpi = "ошибка" if not wdpi else wdpi + " (ошибка чтения)"
@@ -927,7 +936,6 @@ class App:
             wdpi = "не читается"
         elif not wdpi:
             wdpi = "нет профиля"
-        # --- Сам WireSock ---
         if st.get("ws_error"):
             ws = "ошибка"
         elif st.get("ws_connected"):
@@ -943,7 +951,28 @@ class App:
             ws = "службы работают, туннель выкл"
         else:
             ws = "выкл"
-        return "DPI Zapret: %s | DPI WireSock: %s | WireSock: %s" % (zdpi, wdpi, ws)
+        ws_on = bool(st.get("ws_connected") or st.get("ws_internal"))
+        return (zdpi, wdpi, ws, z_on, ws_on)
+
+    def _format_dpi_status(self, st):
+        """Заголовок слева сверху (plain-text вариант для логов/тултипов)."""
+        if not isinstance(st, dict):
+            return "● DPI: — | WireSock: —"
+        zdpi, wdpi, ws, z_on, ws_on = self._dpi_status_parts(st)
+        return "● DPI Zapret: %s | DPI WireSock: %s | ● WireSock: %s" % (zdpi, wdpi, ws)
+
+    def _set_header_status(self, st):
+        """Шапка: цветные точки ● отдельными Label (Tk не умеет rich в одном виджете)."""
+        try:
+            zdpi, wdpi, ws, z_on, ws_on = self._dpi_status_parts(st if isinstance(st, dict) else {})
+            self._hdr_dot_z.configure(foreground="#34d399" if z_on else "#f87171")
+            self._hdr_mid1_var.set("DPI Zapret: %s | DPI WireSock: %s | " % (zdpi, wdpi))
+            self._hdr_dot_w.configure(foreground="#34d399" if ws_on else "#f87171")
+            self._hdr_mid2_var.set("WireSock: %s" % ws)
+            # plain fallback var держим в синхроне для остального кода
+            self.status_var.set("● DPI Zapret: %s | DPI WireSock: %s | ● WireSock: %s" % (zdpi, wdpi, ws))
+        except Exception:
+            pass
 
     def _gather_status_deep(self, log=lambda m: None):
         """Глубокий снимок для шапки: zapret + wiresock + фактический WS-DPI.
@@ -1464,7 +1493,7 @@ class App:
         messagebox.showinfo(__app_name__, "Выбрана стратегия: " + name + "\nПерезапустите winws2 или переустановите службу.")
 
 
-   
+
     # ---------- Объединённый режим Zapret + WireSock ----------
     def _combined_callbacks(self):
         def _start(strategy):
@@ -2758,7 +2787,7 @@ class App:
         elif name == "header_status":
             try:
                 if isinstance(val, dict):
-                    self.status_var.set(self._format_dpi_status(val))
+                    self._set_header_status(val)
                     try:
                         self.combined_status_var.set(self._format_combined(val))
                     except Exception:
