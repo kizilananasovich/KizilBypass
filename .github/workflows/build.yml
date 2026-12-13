@@ -68,58 +68,22 @@ jobs:
           $exeHash = (Get-FileHash assets/singbox/sing-box.exe -Algorithm SHA256).Hash.ToLower()
           if ($exeHash -ne '3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c') { throw "sing-box.exe SHA256 mismatch: $exeHash" }
 
-      # --- WireSock Secure Connect 3.8.2.1 (official winget GUI bundle) ---
-      # The "sdk" product installs only kernel+SDK MSIs (no CLI files), so use the
-      # full bundle: Burn -layout, carve attached CAB, msiexec /a both MSIs.
-      - name: Fetch WireSock 3.8.2.1 (CLI bundle)
+      # --- WireSock: prebuilt bundle from this repo's assets-v1 release ---
+      # The bundle zip is the local assets/wiresock/ tree (CLI + service + drivers),
+      # uploaded once to the prerelease tag assets-v1. To refresh it:
+      # zip the local assets/wiresock/ folder and replace the asset in that release.
+      - name: Fetch WireSock bundle (prebuilt zip)
         shell: pwsh
         run: |
-          $url = 'https://wiresock.net/_api/download-release.php?product=wiresock-secure-connect&platform=x64&version=3.8.2.1&channel=winget'
-          Invoke-WebRequest $url -OutFile wiresock-bundle.exe -UseBasicParsing
-          $hash = (Get-FileHash wiresock-bundle.exe -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne 'bb46770c2be2af619aa08bc0f53f430088317af0e966192b653f91e1e8483504') { throw "WireSock bundle SHA256 mismatch: $hash" }
-          New-Item -ItemType Directory -Force wire-layout | Out-Null
-          & .\wiresock-bundle.exe -layout $PWD\wire-layout -q -norestart
-          if (-not (Test-Path wire-layout\wiresock-secure-connect.exe)) { throw 'Burn layout failed' }
-          $bytes = [System.IO.File]::ReadAllBytes("$PWD\wiresock-bundle.exe")
-          $best = $null
-          for ($i = 0; $i -lt $bytes.Length - 8; $i++) {
-            if ($bytes[$i] -eq 0x4D -and $bytes[$i+1] -eq 0x53 -and $bytes[$i+2] -eq 0x43 -and $bytes[$i+3] -eq 0x46) {
-              $sz = [BitConverter]::ToUInt32($bytes, $i + 8)
-              if ($null -eq $best -or $sz -gt $best.Size) { $best = @{ Off = $i; Size = $sz } }
-            }
-          }
-          if (-not $best -or $best.Size -lt 1000000) { throw 'payload CAB not found' }
-          $seg = New-Object byte[] $best.Size
-          [Array]::Copy($bytes, $best.Off, $seg, 0, $best.Size)
-          [System.IO.File]::WriteAllBytes("$PWD\wire-payload.cab", $seg)
-          New-Item -ItemType Directory -Force wire-msi | Out-Null
-          & C:\Windows\System32\tar.exe -xf wire-payload.cab -C wire-msi
-          if (-not (Test-Path wire-msi\a1)) { throw 'payload CAB has no a1 MSI' }
-          Copy-Item wire-msi\a1 wiresock-secure-connect.msi -Force
-          if (Test-Path wire-msi\a0) { Copy-Item wire-msi\a0 wiresock-kernel.msi -Force }
-          New-Item -ItemType Directory -Force wire-admin | Out-Null
-          $p = Start-Process msiexec -ArgumentList '/a', "$PWD\wiresock-secure-connect.msi", '/qn', "TARGETDIR=$PWD\wire-admin", '/l*vx', "$PWD\wire-admin.log" -Wait -PassThru
-          Write-Host "msiexec exit=$($p.ExitCode)"
-          $root = "$PWD\wire-admin\PFiles64\WireSock Secure Connect"
-          if (-not (Test-Path "$root\command-line\wiresock-connect-cli.exe")) { throw "CLI not found after admin install; see wire-admin.log" }
+          $url = 'https://github.com/kizilananasovich/KizilBypass/releases/download/assets-v1/wiresock-bundle.zip'
+          Invoke-WebRequest $url -OutFile wiresock-bundle.zip -UseBasicParsing
+          $hash = (Get-FileHash wiresock-bundle.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '5ad680fba6c2cec0032e7b1254f7ff391d87984ecdd096d963b2498ac3ee6708') { throw "wiresock-bundle.zip SHA256 mismatch: $hash" }
           New-Item -ItemType Directory -Force assets/wiresock | Out-Null
-          Copy-Item "$root\command-line\*" assets/wiresock/ -Recurse -Force
-          foreach ($d in @('service','license')) {
-            if (Test-Path "$root\$d") { Copy-Item "$root\$d" "assets/wiresock/$d" -Recurse -Force }
-          }
-          New-Item -ItemType Directory -Force wire-admin-k | Out-Null
-          $pk = Start-Process msiexec -ArgumentList '/a', "$PWD\wiresock-kernel.msi", '/qn', "TARGETDIR=$PWD\wire-admin-k", '/l*vx', "$PWD\wire-admin-k.log" -Wait -PassThru
-          Write-Host "kernel msiexec exit=$($pk.ExitCode)"
-          $kroot = Get-ChildItem wire-admin-k -Recurse -Directory -Filter 'WireSock Secure Connect' | Select-Object -First 1
-          if ($kroot) {
-            foreach ($d in @('drivers','wiresock-adapter','certificates')) {
-              if (Test-Path "$($kroot.FullName)\$d") { Copy-Item "$($kroot.FullName)\$d" "assets/wiresock/$d" -Recurse -Force }
-            }
-          }
+          Expand-Archive wiresock-bundle.zip -DestinationPath assets/wiresock -Force
+          if (-not (Test-Path assets/wiresock/wiresock-connect-cli.exe)) { throw 'wiresock-connect-cli.exe missing after unzip' }
           $cliHash = (Get-FileHash assets/wiresock/wiresock-connect-cli.exe -Algorithm SHA256).Hash.ToLower()
-          Write-Host "wiresock-connect-cli.exe sha256=$cliHash size=$((Get-Item assets/wiresock/wiresock-connect-cli.exe).Length)"
-          if ($cliHash -ne '33af7e5b4364d526e67daf987da827abd326bdbc323302575792cb4fa5345d9c') { Write-Host 'NOTE: CLI hash differs from local bundle (same version, different build stamp).' }
+          Write-Host "wiresock-connect-cli.exe sha256=$cliHash"
 
       # --- GoodCheck curl (ByeDPI/GoodbyeDPI/winws1 engines are local-only, no pinned public source) ---
       - name: Fetch GoodCheck curl
