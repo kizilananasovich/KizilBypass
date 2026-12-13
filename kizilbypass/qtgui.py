@@ -727,8 +727,27 @@ class KizilApp(QMainWindow):
     def _run_bg(self, name, fn):
         self.pool.start(TaskWorker(name, fn, self.signals))
 
+    def _simple_probe_live_set(self, text):
+        try:
+            if not hasattr(self, "simple_probe_live_label"):
+                return
+            s = " ".join(str(text or "").replace(chr(13), " ").replace(chr(10), " ").split())
+            if len(s) > 118:
+                s = s[:115] + "..."
+            self.simple_probe_live_label.setText(s)
+        except Exception:
+            pass
+
+    def _simple_probe_live_clear(self):
+        try:
+            if hasattr(self, "simple_probe_live_label"):
+                self.simple_probe_live_label.setText("")
+        except Exception:
+            pass
+
     def _on_simple_progress(self, done, total, label):
         self._simple_set_status("Проверяю способы: %s (%s/%s)" % (label, done + 1, total))
+        self._simple_probe_live_set("Сейчас: %s (%s/%s)" % (label, done + 1, total))
         self._simple_progress_set(done, total, label)
 
     def _on_diag_signal(self, report):
@@ -739,6 +758,11 @@ class KizilApp(QMainWindow):
         try:
             self.logtxt.appendPlainText(str(msg))
             self.logtxt.verticalScrollBar().setValue(self.logtxt.verticalScrollBar().maximum())
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_simple_probe_running", False):
+                self._simple_probe_live_set(msg)
         except Exception:
             pass
 
@@ -1704,6 +1728,7 @@ class KizilApp(QMainWindow):
         except Exception:
             pass
         self._simple_set_status("Проверяю способы обхода…")
+        self._simple_probe_live_set("Сейчас: подготовка WireSock и списка способов…")
         self._simple_progress_reset()
         checklist = self.s.get("combined_checklist") or "default - youtube telegram.txt"
         timeout = int(self.s.get("combined_probe_timeout") or 4)
@@ -1816,6 +1841,12 @@ class KizilApp(QMainWindow):
         self.simple_progress_label.setAlignment(Qt.AlignCenter)
         self.simple_progress_label.setObjectName("muted")
         col.addWidget(self.simple_progress_label)
+        self.simple_probe_live_label = QLabel("")
+        self.simple_probe_live_label.setAlignment(Qt.AlignCenter)
+        self.simple_probe_live_label.setObjectName("muted")
+        self.simple_probe_live_label.setWordWrap(False)
+        self.simple_probe_live_label.setToolTip("Последняя строка лога проверки способов. Подробный лог остаётся в ручном режиме на вкладке «Лог».")
+        col.addWidget(self.simple_probe_live_label)
         lvl = _row([QLabel("Тесты:")])
         self.simple_level_combo = _combo(["Простые тесты", "Полные тесты"], current="Полные тесты" if (self.s.get("simple_test_level") or "quick") == "full" else "Простые тесты")
         lvl.layout().insertWidget(1, self.simple_level_combo)
@@ -4073,6 +4104,7 @@ class KizilApp(QMainWindow):
                         pass
                 self.simple_busy = False
                 self._simple_probe_running = False
+                self._simple_probe_live_clear()
                 self._simple_busy_since = 0.0
                 try:
                     self.btn_simple_probe.setText("Проверить способы")
@@ -4208,6 +4240,7 @@ class KizilApp(QMainWindow):
             try:
                 self.simple_busy = False
                 self._simple_probe_running = False
+                self._simple_probe_live_clear()
                 self._simple_busy_since = 0.0
                 self.simple_state = "error"
                 self._simple_set_status("Ошибка — см. лог")

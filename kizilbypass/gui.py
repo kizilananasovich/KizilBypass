@@ -74,6 +74,11 @@ class App:
                 kind = item[0]
                 if kind == "log":
                     self._append_log(item[1])
+                    try:
+                        if getattr(self, "_simple_probe_running", False):
+                            self._simple_probe_live_set(item[1])
+                    except Exception:
+                        pass
                 elif kind == "diag":
                     self._set_diag_text(item[1])
                     self._append_log("Диагностика завершена")
@@ -312,6 +317,24 @@ class App:
             return {"result": result}
         self._run_bg("simple_stop", task)
 
+    def _simple_probe_live_set(self, text):
+        try:
+            if not hasattr(self, "simple_probe_live_var"):
+                return
+            s = " ".join(str(text or "").replace(chr(13), " ").replace(chr(10), " ").split())
+            if len(s) > 118:
+                s = s[:115] + "..."
+            self.simple_probe_live_var.set(s)
+        except Exception:
+            pass
+
+    def _simple_probe_live_clear(self):
+        try:
+            if hasattr(self, "simple_probe_live_var"):
+                self.simple_probe_live_var.set("")
+        except Exception:
+            pass
+
     def _simple_progress_set(self, done, total, label=None):
         """Шкала прогресса проверки способов: done из total (0-based done)."""
         try:
@@ -383,6 +406,7 @@ class App:
         except Exception:
             pass
         self._simple_set_status("Проверяю способы обхода…")
+        self._simple_probe_live_set("Сейчас: подготовка WireSock и списка способов…")
         self._simple_progress_reset()
         checklist = self.s.get("combined_checklist") or "default - youtube telegram.txt"
         timeout = int(self.s.get("combined_probe_timeout") or 4)
@@ -479,16 +503,18 @@ class App:
         self.simple_progress.grid(row=4, column=0, sticky="ew", padx=40, pady=(2, 0))
         self.simple_progress_label = tk.StringVar(value="")
         ttk.Label(col, textvariable=self.simple_progress_label).grid(row=5, column=0, pady=(1, 2))
+        self.simple_probe_live_var = tk.StringVar(value="")
+        ttk.Label(col, textvariable=self.simple_probe_live_var).grid(row=6, column=0, pady=(0, 2))
         lvl = ttk.Frame(col)
-        lvl.grid(row=6, column=0, pady=(2, 0))
+        lvl.grid(row=7, column=0, pady=(2, 0))
         ttk.Label(lvl, text="Тесты:").pack(side="left", padx=(0, 3))
         self.simple_level_var = tk.StringVar(value="Полные тесты" if (self.s.get("simple_test_level") or "quick") == "full" else "Простые тесты")
         ttk.Combobox(lvl, textvariable=self.simple_level_var, values=["Простые тесты", "Полные тесты"], width=16, state="readonly").pack(side="left")
         self.btn_simple_probe = ttk.Button(col, text="Проверить способы", command=self._simple_probe_start)
-        self.btn_simple_probe.grid(row=7, column=0, pady=4)
+        self.btn_simple_probe.grid(row=8, column=0, pady=4)
         self.btn_simple_probe_stop = ttk.Button(col, text="Стоп проверки", command=lambda: self.simple_stop.set(), state="disabled")
-        self.btn_simple_probe_stop.grid(row=8, column=0, pady=2)
-        ttk.Label(col, text="Тумблер включает лучший найденный способ обхода (или текущий, если проверка ещё не запускалась). Простые тесты — быстрый набор; если они ничего не дали, автоматически запустятся полные (все стратегии Zapret). Детали — кнопка «Ручной режим» сверху.", wraplength=600, justify="center").grid(row=9, column=0, pady=(14, 0))
+        self.btn_simple_probe_stop.grid(row=9, column=0, pady=2)
+        ttk.Label(col, text="Тумблер включает лучший найденный способ обхода (или текущий, если проверка ещё не запускалась). Простые тесты — быстрый набор; если они ничего не дали, автоматически запустятся полные (все стратегии Zapret). Детали — кнопка «Ручной режим» сверху.", wraplength=600, justify="center").grid(row=10, column=0, pady=(14, 0))
 
     def _build_modebar(self, parent):
         bar = ttk.Frame(parent, padding=(10, 6))
@@ -2645,6 +2671,7 @@ class App:
             try:
                 self.simple_busy = False
                 self._simple_probe_running = False
+                self._simple_probe_live_clear()
                 self._simple_busy_since = 0.0
                 # Bootstrap мог выбрать/создать профиль в фоне — синхронизируем
                 # комбобокс/настройки на главном потоке.
@@ -2697,6 +2724,7 @@ class App:
                         pass
                 self.simple_busy = False
                 self._simple_probe_running = False
+                self._simple_probe_live_clear()
                 self._simple_busy_since = 0.0
                 try:
                     self.btn_simple_probe.configure(text="Проверить способы")
@@ -2774,6 +2802,7 @@ class App:
             self._log("Самостоятельный режим: операция не завершилась за 90 с — снимаю busy по фактическому состоянию шапки")
             self.simple_busy = False
             self._simple_probe_running = False
+            self._simple_probe_live_clear()
             self._simple_busy_since = 0.0
             self.simple_state = "on" if actual_on else "off"
             self._simple_set_status("VPN включён" if actual_on else "VPN выключен")
@@ -2801,6 +2830,7 @@ class App:
                     self._log("Самостоятельный режим: busy дольше 90 с — привожу к факту (VPN %s)" % ("включён" if actual_on else "выключен"))
                     self.simple_busy = False
                     self._simple_probe_running = False
+                    self._simple_probe_live_clear()
                     self._simple_busy_since = 0.0
                     self.simple_state = "on" if actual_on else "off"
                     self._simple_set_status("VPN включён" if actual_on else "VPN выключен")
@@ -2853,6 +2883,7 @@ class App:
             try:
                 self.simple_busy = False
                 self._simple_probe_running = False
+                self._simple_probe_live_clear()
                 self._simple_busy_since = 0.0
                 self.simple_state = "error"
                 self._simple_set_status("Ошибка — см. лог")
