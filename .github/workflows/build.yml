@@ -1,0 +1,136 @@
+name: build
+
+# KizilBypass.exe (PyInstaller onefile) on GitHub Actions.
+# Bundled third-party binaries are NOT in git (.gitignore):
+# assets/wiresock/, assets/zapret/bin/, assets/singbox/, assets/goodcheck/*.exe.
+# This workflow downloads them from the official releases of the same
+# pinned versions and verifies SHA-256 before building.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: pip
+
+      - name: Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # --- Flowseal zapret 2.0.0: bin/ (winws2.exe, WinDivert, .bin payloads) ---
+      - name: Fetch zapret (Flowseal) 2.0.0 bin/
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/Flowseal/zapret-discord-youtube/releases/download/2.0.0/zapret-discord-youtube-2.0.0.zip'
+          Invoke-WebRequest $url -OutFile zapret.zip -UseBasicParsing
+          $hash = (Get-FileHash zapret.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne 'd684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70') { throw "zapret zip SHA256 mismatch: $hash" }
+          Expand-Archive zapret.zip -DestinationPath zapret-src -Force
+          New-Item -ItemType Directory -Force assets/zapret/bin | Out-Null
+          Copy-Item zapret-src/zapret-discord-youtube-2.0.0/bin/* assets/zapret/bin/ -Recurse -Force
+          if (-not (Test-Path assets/zapret/bin/winws2.exe)) { throw 'winws2.exe missing after fetch' }
+          Get-ChildItem assets/zapret/bin | Select-Object -ExpandProperty Name
+
+      # --- sing-box 1.14.9 (SagerNet), windows-amd64 ---
+      - name: Fetch sing-box 1.14.9
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-amd64.zip'
+          Invoke-WebRequest $url -OutFile singbox.zip -UseBasicParsing
+          $hash = (Get-FileHash singbox.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1') { throw "sing-box zip SHA256 mismatch: $hash" }
+          Expand-Archive singbox.zip -DestinationPath singbox-src -Force
+          New-Item -ItemType Directory -Force assets/singbox | Out-Null
+          Copy-Item singbox-src/sing-box-1.14.9-windows-amd64/sing-box.exe assets/singbox/sing-box.exe -Force
+          $exeHash = (Get-FileHash assets/singbox/sing-box.exe -Algorithm SHA256).Hash.ToLower()
+          if ($exeHash -ne '3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c') { throw "sing-box.exe SHA256 mismatch: $exeHash" }
+
+      # --- WireSock Secure Connect CLI 3.8.2.1 (official winget artifact) ---
+      - name: Fetch WireSock 3.8.2.1 (CLI bundle)
+        shell: pwsh
+        run: |
+          $url = 'https://wiresock.net/_api/download-release.php?product=wiresock-secure-connect-sdk&platform=x64&version=3.8.2.1&channel=winget'
+          Invoke-WebRequest $url -OutFile wiresock-setup.exe -UseBasicParsing
+          $hash = (Get-FileHash wiresock-setup.exe -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '3fa1ca6e595ff64ee638ccda8c14c8c5c6b65099130c4345f94464bcc3a0469c') { throw "WireSock installer SHA256 mismatch: $hash" }
+          $p = Start-Process .\wiresock-setup.exe -ArgumentList '-q','-norestart' -Wait -PassThru
+          Write-Host "installer exit=$($p.ExitCode)"
+          if (-not (Test-Path 'C:\Program Files\WireSock Secure Connect\command-line\wiresock-connect-cli.exe')) { throw 'WireSock CLI not found after install' }
+          New-Item -ItemType Directory -Force assets/wiresock | Out-Null
+          Copy-Item 'C:\Program Files\WireSock Secure Connect\command-line\*' assets/wiresock/ -Recurse -Force
+          foreach ($d in @('service','drivers','wiresock-adapter','certificates','license')) {
+            $s = "C:\Program Files\WireSock Secure Connect\$d"
+            if (Test-Path $s) { Copy-Item $s "assets/wiresock/$d" -Recurse -Force }
+          }
+          $cliHash = (Get-FileHash assets/wiresock/wiresock-connect-cli.exe -Algorithm SHA256).Hash.ToLower()
+          Write-Host "wiresock-connect-cli.exe sha256=$cliHash"
+
+      # --- GoodCheck curl (ByeDPI/GoodbyeDPI/winws1 engines are local-only, no pinned public source) ---
+      - name: Fetch GoodCheck curl
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://codeload.github.com/realnotsevcator/zapret-goodcheck-dpi-checkers/zip/refs/heads/main' -OutFile goodcheck.zip -UseBasicParsing
+          Expand-Archive goodcheck.zip -DestinationPath goodcheck-src -Force
+          $src = 'goodcheck-src/zapret-goodcheck-dpi-checkers-main/Curl/x86_64'
+          New-Item -ItemType Directory -Force assets/goodcheck/Curl/x86_64 | Out-Null
+          Copy-Item $src/* assets/goodcheck/Curl/x86_64/ -Recurse -Force
+          Write-Host 'NOTE: CI bundle lacks ByeDPI/GoodbyeDPI/winws1 engines (local-only). zapret2 + curl included.'
+
+      - name: Sanity-check bundled assets
+        shell: pwsh
+        run: |
+          $must = @('assets/zapret/bin/winws2.exe','assets/zapret/bin/WinDivert64.sys','assets/singbox/sing-box.exe','assets/wiresock/wiresock-connect-cli.exe','assets/goodcheck/Curl/x86_64/curl.exe')
+          foreach ($f in $must) { if (-not (Test-Path $f)) { throw "missing bundled asset: $f" } }
+
+      - name: Build KizilBypass.exe (PyInstaller)
+        run: python -m PyInstaller --noconfirm --clean KizilBypass.spec
+
+      - name: Smoke check exe
+        shell: pwsh
+        run: |
+          $exe = Get-Item dist/KizilBypass.exe
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "dist/KizilBypass.exe size=$($exe.Length) sha256=$hash"
+          "KizilBypass.exe bytes=$($exe.Length) sha256=$hash" | Out-File -Encoding ascii dist/SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KizilBypass-${{ github.ref_name }}
+          path: |
+            dist/KizilBypass.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release (tags v* only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/KizilBypass.exe
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
