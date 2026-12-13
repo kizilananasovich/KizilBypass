@@ -28,6 +28,7 @@ class App:
         self.combined_probe_stop = threading.Event()
         self.simple_stop = threading.Event()
         self.simple_busy = False
+        self._simple_probe_running = False
         self.simple_state = "off"
         self._simple_busy_since = 0.0
         self._header_ws_connected = False
@@ -368,6 +369,7 @@ class App:
             return
         self._save_settings()
         self.simple_stop.clear()
+        self._simple_probe_running = True
         self.simple_busy = True
         self.simple_state = "busy"
         self._simple_arm_watchdog()
@@ -2642,6 +2644,7 @@ class App:
         elif name in ("simple_start", "simple_stop"):
             try:
                 self.simple_busy = False
+                self._simple_probe_running = False
                 self._simple_busy_since = 0.0
                 # Bootstrap мог выбрать/создать профиль в фоне — синхронизируем
                 # комбобокс/настройки на главном потоке.
@@ -2693,6 +2696,7 @@ class App:
                     except Exception:
                         pass
                 self.simple_busy = False
+                self._simple_probe_running = False
                 self._simple_busy_since = 0.0
                 try:
                     self.btn_simple_probe.configure(text="Проверить способы")
@@ -2769,6 +2773,7 @@ class App:
             actual_on = bool(getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False))
             self._log("Самостоятельный режим: операция не завершилась за 90 с — снимаю busy по фактическому состоянию шапки")
             self.simple_busy = False
+            self._simple_probe_running = False
             self._simple_busy_since = 0.0
             self.simple_state = "on" if actual_on else "off"
             self._simple_set_status("VPN включён" if actual_on else "VPN выключен")
@@ -2786,6 +2791,8 @@ class App:
         статус под факт.
         """
         try:
+            if getattr(self, "_simple_probe_running", False):
+                return
             if getattr(self, "simple_busy", False) or getattr(self, "simple_state", "off") == "busy":
                 import time as _t
                 since = getattr(self, "_simple_busy_since", 0) or 0
@@ -2793,6 +2800,7 @@ class App:
                     actual_on = bool(getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False))
                     self._log("Самостоятельный режим: busy дольше 90 с — привожу к факту (VPN %s)" % ("включён" if actual_on else "выключен"))
                     self.simple_busy = False
+                    self._simple_probe_running = False
                     self._simple_busy_since = 0.0
                     self.simple_state = "on" if actual_on else "off"
                     self._simple_set_status("VPN включён" if actual_on else "VPN выключен")
@@ -2844,6 +2852,7 @@ class App:
         if name in ("simple_start", "simple_stop", "simple_probe"):
             try:
                 self.simple_busy = False
+                self._simple_probe_running = False
                 self._simple_busy_since = 0.0
                 self.simple_state = "error"
                 self._simple_set_status("Ошибка — см. лог")

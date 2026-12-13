@@ -188,6 +188,46 @@ def _working_base(log, manual_running=None):
     return zap_on, ws_conn, ws_active
 
 
+def _ws_busy():
+    try:
+        return bool(wiresock.is_connected() or wiresock.is_connecting())
+    except Exception:
+        return False
+
+
+def _ws_force_clean(log, quiet=False):
+    """Жёстко очистить туннель клона перед кандидатом.
+
+    Обычный путь «if is_connected: disconnect» не видит зависший статус
+    «Устанавливается соединение»: is_connected()=False, disconnect не
+    зовётся, следующий connect вечно отвечает «Другое подключение уже
+    выполняется». Здесь disconnect зовётся безусловно через
+    wiresock.force_disconnect, пока статус не станет чистым.
+    """
+    try:
+        if not _ws_busy():
+            return True
+    except Exception:
+        return True
+    if not quiet:
+        log("probe: WireSock занят (подключён/устанавливается) — жёсткая очистка перед кандидатом")
+    try:
+        return bool(wiresock.force_disconnect(log=log, wait_s=15))
+    except Exception as exc:
+        if not quiet:
+            log("probe: жёсткая очистка WireSock не удалась: %s" % str(exc)[:220])
+        return False
+
+
+WHITELIST_PROBE_URLS = [
+    "https://max.ru",
+    "https://web.max.ru",
+    "https://vk.ru",
+    "https://ya.ru",
+    "https://mail.ru",
+]
+
+
 def _prestart_stop_all(log, manual_stop=None, manual_running=None, quiet=False, keep_zapret=False, keep_wiresock=False):
     """Предстартовая зачистка перед включением VPN и перед probe.
 
@@ -219,22 +259,21 @@ def _prestart_stop_all(log, manual_stop=None, manual_running=None, quiet=False, 
         except Exception:
             pass
         return moved
+    # Чистим и зависшее «устанавливается соединение»: по одному
+    # is_connected() такое состояние не видно, а connect после него
+    # вечно отвечает «Другое подключение уже выполняется».
     try:
-        connected = bool(wiresock.is_connected())
+        if _ws_busy():
+            if wiresock.force_disconnect(log=log, wait_s=15):
+                moved = True
+                if not quiet:
+                    log("Предстарт: WireSock отключён (жёсткая очистка)")
+            elif not quiet:
+                log("Предстарт: WireSock не очистился за 15 с — статус всё ещё занят")
+        elif not quiet:
+            log("Предстарт: WireSock не подключён, disconnect не нужен")
     except Exception as exc:
         log("Предстарт: проверка WireSock не удалась (%s) — туннель не трогаю" % str(exc)[:220])
-        return moved
-    if connected:
-        try:
-            out = wiresock.disconnect()
-            if out:
-                log("Предстарт: WireSock отключён: %s" % str(out)[:220])
-            moved = True
-        except Exception as exc:
-            log("Предстарт: отключение WireSock: %s" % str(exc)[:220])
-        time.sleep(1)
-    elif not quiet:
-        log("Предстарт: WireSock не подключён, disconnect не нужен")
     return moved
 
 
@@ -470,17 +509,12 @@ def stop_combined(log, manual_stop=None, manual_running=None):
         log("Объединённый стоп: Zapret: %s" % exc)
         result["zapret"] = "error: %s" % exc
     try:
-        connected = False
-        try:
-            connected = bool(wiresock.is_connected())
-        except Exception as exc:
-            log("Объединённый стоп: проверка WireSock не удалась (%s) — пропускаю disconnect" % str(exc)[:200])
-            connected = False
-        if connected:
-            out = wiresock.disconnect()
-            if out:
-                log(out)
-            result["ws"] = "disconnected"
+        busy = _ws_busy()
+        if busy:
+            ok = wiresock.force_disconnect(log=log, wait_s=15)
+            result["ws"] = "disconnected" if ok else "still-busy"
+            if not ok:
+                log("Объединённый стоп: WireSock не очистился за 15 с")
         else:
             log("Объединённый стоп: WireSock не подключён — disconnect не нужен")
             result["ws"] = "already-off"
@@ -701,6 +735,8 @@ def best_candidate(results):
     for label, res in (results or {}).items():
         if not isinstance(res, dict):
             continue
+        if res.get("score") is None:
+            continue
         if not best or (res.get("score", 0) > best.get("score", 0)):
             best_label, best = label, res
     if best and int(best.get("score") or 0) <= 0:
@@ -772,7 +808,6 @@ def probe_matrix(log, settings, ws_profile, candidates,
     except Exception:
         _lim = 40
     urls = urls[:max(1, int(_lim or 40))]
-    urls = urls[:max(1, int(url_limit or 25))]
     snap = snapshot_state(settings or {}, prof, manual_running=manual_running)
     log("Объединённый probe: снимок состояния: %s" % {k: snap.get(k) for k in ("z_was", "z_service_running", "ws_connected", "ws_active", "ws_target")})
     base_zapret_on = bool(snap.get("z_was"))
@@ -784,6 +819,26 @@ def probe_matrix(log, settings, ws_profile, candidates,
     clone = None
     results = {}
     iso_snap = None
+    # Префлайт белого списка: если даже прямые RU-хосты не отвечают, сеть
+    # сейчас в whitelist-режиме. Дальше перебирать всё бессмысленно:
+    # Zapret не открывает IP, WireSock endpoint тоже может резаться по IP.
+    # Кандидатам ставим score=None (не протестированы), а не 0.
+    try:
+        _wl_res = goodcheck.Checker(WHITELIST_PROBE_URLS, [], timeout=max(2, int(timeout or 4))).run()
+        _wl_ok = [u for u, c in _wl_res.items() if c != "000"]
+        log("Объединённый probe: префлайт белого списка: %d/%d (%s)" % (len(_wl_ok), len(WHITELIST_PROBE_URLS), ", ".join(_wl_ok) or "нет ответов"))
+        if not _wl_ok and not base_ws_on and not base_zapret_on:
+            log("Объединённый probe: сеть выглядит как «белый список»: прямые RU-хосты молчат, внешние кандидаты неприменимы. "
+                "Помечаю всех кандидатов непроверенными (score=None) и выхожу без перебора.")
+            skipped = {}
+            for _c in (candidates or []):
+                _lab = (_c or {}).get("label") or "?"
+                skipped[_lab] = {"score": None, "total": len(urls), "codes": {},
+                                 "zapret": (_c or {}).get("zapret"), "ws_dpi": dict((_c or {}).get("ws_dpi") or {}),
+                                 "ws_key": (_c or {}).get("ws_key"), "skipped": "whitelist"}
+            return skipped
+    except Exception as _exc:
+        log("Объединённый probe: префлайт белого списка пропущен: %s" % str(_exc)[:220])
     try:
         _prestart_stop_all(log, manual_stop=manual_stop, manual_running=manual_running, keep_zapret=base_zapret_on, keep_wiresock=base_ws_on)
         # Изоляция через виртуальный адаптер + per-app split: туннель
@@ -808,6 +863,8 @@ def probe_matrix(log, settings, ws_profile, candidates,
             log("Объединённый probe: ВНИМАНИЕ изоляция теста недоступна (%s) — продолжаю без неё, весь трафик может идти через туннель теста" % exc)
         clone = _make_clone(prof, log)
         endpoint = snap.get("ws_endpoint")
+        _ws_dead_streak = 0
+        _ws_axis_dead = False
         for _ci, cand in enumerate(candidates or []):
             if stop_check is not None:
                 try:
@@ -833,11 +890,7 @@ def probe_matrix(log, settings, ws_profile, candidates,
                     # Иначе мёртвый туннель WireSock хоронит оценку рабочей
                     # стратегии Zapret (диагноз с живой машины: ALT11 вручную
                     # работает, а все WS-кандидаты падали в connect).
-                    try:
-                        if wiresock.is_connected():
-                            wiresock.disconnect()
-                    except Exception:
-                        pass
+                    _ws_force_clean(log, quiet=True)
                     if kind == "zapret" and cand.get("zapret") not in (None, "", "off"):
                         if endpoint:
                             try:
@@ -858,24 +911,52 @@ def probe_matrix(log, settings, ws_profile, candidates,
                                         "zapret": cand.get("zapret"), "ws_dpi": dict(cand.get("ws_dpi") or {}),
                                         "ws_key": cand.get("ws_key")}
                     continue
-                try:
-                    if wiresock.is_connected():
-                        wiresock.disconnect()
-                except Exception:
-                    pass
+                if _ws_axis_dead:
+                    results[label] = {"score": None, "total": len(urls), "codes": {},
+                                      "zapret": cand.get("zapret"), "ws_dpi": dict(cand.get("ws_dpi") or {}),
+                                      "ws_key": cand.get("ws_key"), "skipped": "ws-axis-dead"}
+                    continue
+                if not _ws_force_clean(log):
+                    _ws_dead_streak += 1
+                    log(" кандидат %s: WireSock не очистился перед connect (%d/3) — кандидат не протестирован" % (label, _ws_dead_streak))
+                    results[label] = {"score": None, "total": len(urls), "codes": {},
+                                      "zapret": cand.get("zapret"), "ws_dpi": dict(cand.get("ws_dpi") or {}),
+                                      "ws_key": cand.get("ws_key"), "skipped": "ws-busy-before-connect"}
+                    if _ws_dead_streak >= 3:
+                        _ws_axis_dead = True
+                        log("Объединённый probe: WireSock-ось мертва после 3 зависших подключений подряд — остальные WS-кандидаты помечаю непроверенными без попыток connect")
+                    continue
                 eff_ws_dpi = {} if cand_zap_on else dict(cand.get("ws_dpi") or {})
                 if cand_zap_on and cand.get("ws_key") not in ("", "off", None):
                     log(" кандидат %s: Zapret включён — DPI WireSock заменён пустым, механизм полностью у Zapret" % label)
                 wiresock.set_profile_dpi(clone, eff_ws_dpi, replace=True)
                 # Свежим службам нужен прогрев: ждём фактического подключения
                 # с повторами connect, а не верим одному connect+sleep(2).
-                wiresock.wait_connected(clone, timeout=25, log=log)
-                if not wiresock.is_connected():
-                    log(" кандидат %s: нет соединения" % label)
-                    results[label] = {"score": 0, "total": len(urls), "codes": {},
-                                        "zapret": cand.get("zapret"), "ws_dpi": dict(cand.get("ws_dpi") or {}),
-                                        "ws_key": cand.get("ws_key")}
+                _wok = wiresock.wait_connected(clone, timeout=25, log=log)
+                if not _wok or not wiresock.is_connected():
+                    _stuck = False
+                    try:
+                        _stuck = bool(wiresock.is_connecting())
+                    except Exception:
+                        _stuck = False
+                    if _stuck:
+                        _ws_dead_streak += 1
+                        _ws_force_clean(log, quiet=True)
+                        log(" кандидат %s: зависшее «устанавливается соединение» (%d/3) — кандидат не протестирован" % (label, _ws_dead_streak))
+                        results[label] = {"score": None, "total": len(urls), "codes": {},
+                                            "zapret": cand.get("zapret"), "ws_dpi": dict(cand.get("ws_dpi") or {}),
+                                            "ws_key": cand.get("ws_key"), "skipped": "ws-stuck-connecting"}
+                        if _ws_dead_streak >= 3:
+                            _ws_axis_dead = True
+                            log("Объединённый probe: WireSock-ось мертва после 3 зависших подключений подряд — остальные WS-кандидаты помечаю непроверенными без попыток connect")
+                    else:
+                        _ws_dead_streak = 0
+                        log(" кандидат %s: нет соединения" % label)
+                        results[label] = {"score": 0, "total": len(urls), "codes": {},
+                                            "zapret": cand.get("zapret"), "ws_dpi": dict(cand.get("ws_dpi") or {}),
+                                            "ws_key": cand.get("ws_key")}
                     continue
+                _ws_dead_streak = 0
                 strat = cand.get("zapret")
                 if strat not in (None, "", "off"):
                     if endpoint:
@@ -915,22 +996,14 @@ def probe_matrix(log, settings, ws_profile, candidates,
                     _stop_zapret(log, manual_stop, manual_running, quiet=True)
                 except Exception:
                     pass
-                try:
-                    if wiresock.is_connected():
-                        wiresock.disconnect()
-                except Exception:
-                    pass
+                _ws_force_clean(log, quiet=True)
                 time.sleep(1)
     finally:
         try:
             _stop_zapret(log, manual_stop, manual_running, quiet=True)
         except Exception:
             pass
-        try:
-            if wiresock.is_connected():
-                wiresock.disconnect()
-        except Exception:
-            pass
+        _ws_force_clean(log, quiet=True)
         if clone:
             try:
                 wiresock.delete_profile(clone)

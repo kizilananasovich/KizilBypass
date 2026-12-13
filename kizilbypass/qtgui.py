@@ -1516,6 +1516,8 @@ class KizilApp(QMainWindow):
 
     def _simple_sync_passive(self):
         try:
+            if getattr(self, "_simple_probe_running", False):
+                return
             actual_on = bool(getattr(self, "_header_ws_connected", False) or getattr(self, "_header_z_running", False))
             shown_on = getattr(self, "simple_state", "off") == "on"
             busy = bool(getattr(self, "simple_busy", False)) or getattr(self, "simple_state", "off") == "busy"
@@ -1687,6 +1689,7 @@ class KizilApp(QMainWindow):
             return
         self._save_settings()
         self.simple_stop.clear()
+        self._simple_probe_running = True
         self.simple_busy = True
         self.simple_state = "busy"
         self._simple_arm_watchdog()
@@ -4069,6 +4072,7 @@ class KizilApp(QMainWindow):
                     except Exception:
                         pass
                 self.simple_busy = False
+                self._simple_probe_running = False
                 self._simple_busy_since = 0.0
                 try:
                     self.btn_simple_probe.setText("Проверить способы")
@@ -4089,7 +4093,16 @@ class KizilApp(QMainWindow):
                         self._simple_progress_set(_tot, _tot)
                 else:
                     self.simple_state = "off"
-                    self._simple_set_status("Проверка не дала результата — см. лог")
+                    _res_all = (val or {}).get("results") or {} if isinstance(val, dict) else {}
+                    _skipped_n = sum(1 for _r in _res_all.values() if isinstance(_r, dict) and _r.get("score") is None)
+                    if _skipped_n and len(_res_all) and _skipped_n >= len(_res_all):
+                        _why = "пропущено из-за белого списка/зависшего WireSock"
+                        self._simple_set_status("Проверка не выполнена: %d способов %s — см. лог" % (_skipped_n, _why))
+                        self._log("Самостоятельный режим: все кандидаты помечены непроверенными (%s). Сеть может быть в режиме белого списка или WireSock завис в «устанавливается соединение»." % _why)
+                    elif _skipped_n:
+                        self._simple_set_status("Проверка не дала результата: проверено частично, непроверено %d — см. лог" % _skipped_n)
+                    else:
+                        self._simple_set_status("Проверка не дала результата — см. лог")
                 self._simple_paint()
             except Exception:
                 pass
@@ -4194,6 +4207,7 @@ class KizilApp(QMainWindow):
         if name in ("simple_start", "simple_stop", "simple_probe"):
             try:
                 self.simple_busy = False
+                self._simple_probe_running = False
                 self._simple_busy_since = 0.0
                 self.simple_state = "error"
                 self._simple_set_status("Ошибка — см. лог")

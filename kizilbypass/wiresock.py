@@ -398,6 +398,61 @@ def is_connected():
     return any(w in txt for w in ("подключено", "connected"))
 
 
+def is_connecting():
+    """True, если WireSock завис в промежуточном состоянии подключения.
+
+    CLI пишет «Устанавливается соединение с использованием профиля ...».
+    Такое состояние is_connected() не ловит, disconnect по нему обычный
+    путь не зовёт, а следующий connect отвечает «Другое подключение
+    уже выполняется» вечно. Probe обязан это состояние видеть и чистить.
+    """
+    try:
+        txt = status_text().lower()
+    except Exception:
+        return False
+    return any(w in txt for w in ("устанавливается соединение", "connecting", "устанавливается"))
+
+
+def force_disconnect(log=lambda m: None, wait_s=12):
+    """Жёсткая очистка туннеля: disconnect без условия is_connected + ожидание чистого статуса.
+
+    Возвращает True, когда статус больше не «подключено» и не
+    «устанавливается». Повторяет disconnect, пока CLI не отпустит
+    зависшее подключение. Никогда не бросает наружу.
+    """
+    deadline = time.time() + max(3, int(wait_s or 12))
+    attempt = 0
+    while time.time() < deadline:
+        attempt += 1
+        try:
+            st = status_text()
+        except Exception as exc:
+            log("force_disconnect: статус не читается (%s), пробую disconnect" % str(exc)[:200])
+            st = ""
+        low = (st or "").lower()
+        busy = any(w in low for w in ("подключено", "connected", "устанавливается соединение", "connecting"))
+        if not busy:
+            return True
+        try:
+            out = disconnect()
+            if out:
+                log("force_disconnect (%d): %s" % (attempt, str(out).replace(chr(13), " ").replace(chr(10), " | ")[:220]))
+        except Exception as exc:
+            log("force_disconnect (%d): disconnect ошибка: %s" % (attempt, str(exc)[:220]))
+        time.sleep(1.5)
+        try:
+            st2 = status_text().lower()
+            if not any(w in st2 for w in ("подключено", "connected", "устанавливается соединение", "connecting")):
+                return True
+        except Exception:
+            pass
+    try:
+        log("force_disconnect: статус всё ещё занят: %s" % status_text().replace(chr(13), " ").replace(chr(10), " | ")[:300])
+    except Exception:
+        pass
+    return False
+
+
 def _active_profile_name():
     try:
         txt = status_text() or ""
@@ -411,6 +466,12 @@ def _connect_refused(text):
     """Явный отказ connect (не прогрев): «Не удалось подключиться» и т.п."""
     t = (text or "").lower()
     return any(w in t for w in ("не удалось подключиться", "failed to connect", "unable to connect", "ошибка подключения"))
+
+
+def _connect_busy(text):
+    """connect отклонён, потому что предыдущее подключение ещё висит."""
+    t = (text or "").lower()
+    return "другое подключение уже выполняется" in t or "another connection" in t
 
 
 def diagnose_connect_failure(profile, log=lambda m: None):
@@ -482,6 +543,7 @@ def wait_connected(profile=None, timeout=25, log=lambda m: None):
     deadline = time.time() + max(5, int(timeout or 25))
     last = ""
     refusals = 0
+    busy_clears = 0
     while time.time() < deadline:
         try:
             if profile and is_connected():
@@ -504,12 +566,31 @@ def wait_connected(profile=None, timeout=25, log=lambda m: None):
         except Exception as exc:
             last = str(exc)
             log("wait_connected: connect: %s" % str(exc)[:300])
+        if _connect_busy(last):
+            busy_clears += 1
+            if busy_clears >= 3:
+                log("wait_connected: зависшее подключение к %s не отпускает после %d очисток — прекращаю кандидата" % (profile, busy_clears))
+                return False
+            log("wait_connected: WireSock занят предыдущим подключением — жёсткая очистка (%d/3)" % busy_clears)
+            if not force_disconnect(log=log, wait_s=12):
+                log("wait_connected: очистка не удалась, кандидат %s помечаю непроверенным" % profile)
+                return False
+            continue
         if _connect_refused(last):
             refusals += 1
             if refusals >= 2:
                 log("wait_connected: WireSock дважды отказал в подключении к %s — прекращаю попытки и диагностирую" % profile)
                 diagnose_connect_failure(profile, log=log)
                 return False
+        if is_connecting():
+            busy_clears += 1
+            if busy_clears >= 3:
+                log("wait_connected: статус всё ещё «устанавливается соединение» после %d очисток — прекращаю кандидата" % busy_clears)
+                return False
+            log("wait_connected: статус «устанавливается соединение» — жёсткая очистка (%d/3)" % busy_clears)
+            if not force_disconnect(log=log, wait_s=12):
+                return False
+            continue
         time.sleep(3)
         try:
             if is_connected():
@@ -538,6 +619,8 @@ def connect(profile, log_level=None, lac=False, network_lock=None, exit_after=Fa
                 disconnect()
             elif cur == profile:
                 return "Уже подключено: " + str(profile)
+        elif is_connecting():
+            force_disconnect(wait_s=12)
     except Exception:
         pass
     args = ["connect", profile]
@@ -1217,17 +1300,14 @@ def probe_dpi(profile, checklist_name="default - youtube telegram.txt",
                 "https://www.youtube.com", "https://discord.com", "https://www.google.com",
                 "https://youtu.be", "https://www.cloudflare.com"]
     urls = urls[:max(1, int(url_limit or 40))]
-    urls = urls[:max(1, int(url_limit or 25))]
     order = list(presets) if presets else list(_warp.DPI_PROBE_ORDER)
     try:
         was_connected = is_connected()
     except Exception:
         was_connected = False
-    if was_connected:
-        try:
-            disconnect()
-        except Exception as exc:
-            log("probe: disconnect перед пробой не удался (продолжаю): %s" % exc)
+    if was_connected or is_connecting():
+        if not force_disconnect(log=log, wait_s=15):
+            log("probe: WireSock не очистился перед пробой — продолжаю, connect может дать «Другое подключение уже выполняется»")
     results = {}
     try:
         for name in order:
@@ -1253,20 +1333,13 @@ def probe_dpi(profile, checklist_name="default - youtube telegram.txt",
             if not conn:
                 log("  preset %s: нет соединения" % name)
                 results[name] = {}
-                try:
-                    disconnect()
-                except Exception:
-                    pass
+                force_disconnect(log=log, wait_s=12)
                 continue
             res = goodcheck.Checker(urls, [], timeout=max(1, int(timeout or 4))).run()
             ok = sum(1 for c in res.values() if c != "000")
             log("  preset %s: %d/%d" % (name, ok, len(urls)))
             results[name] = res
-            try:
-                disconnect()
-            except Exception:
-                pass
-            time.sleep(1)
+            force_disconnect(log=log, wait_s=12)
     finally:
         if was_connected:
             try:
